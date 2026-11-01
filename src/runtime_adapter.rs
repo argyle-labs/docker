@@ -58,10 +58,11 @@ impl DockerAdapter {
     }
 
     pub(crate) fn present_client(&self) -> Option<Docker> {
-        if self.fixed.is_none() && crate::tools::docker_absent().unwrap_or(false) {
-            return None;
+        if let Some(c) = &self.fixed {
+            return Some(c.clone());
         }
-        self.client().ok()
+        let host = self.host().ok().flatten()?;
+        self.connect_to(Some(&host)).ok().map(|(c, _)| c)
     }
 
     fn host(&self) -> Result<Option<String>, AdapterError> {
@@ -73,9 +74,13 @@ impl DockerAdapter {
             return Ok((c.clone(), "test".into()));
         }
         let host = self.host()?;
+        self.connect_to(host.as_deref())
+    }
+
+    fn connect_to(&self, host: Option<&str>) -> Result<(Docker, String), AdapterError> {
         let tls = Tls::from_env();
-        let client = cached(clients(), host.as_deref(), &tls, |h| connect(h, &tls))?;
-        Ok((client, label(host.as_deref())))
+        let client = cached(clients(), host, &tls, |h| connect(h, &tls))?;
+        Ok((client, label(host)))
     }
 }
 

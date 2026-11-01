@@ -94,8 +94,34 @@ impl StackRow {
 
     /// Read the compose file contents (the `view` operation).
     pub fn read_compose(&self) -> Result<String> {
-        let p = self.compose_path();
-        std::fs::read_to_string(&p).with_context(|| format!("reading compose file {}", p.display()))
+        let (dir, name, real) = self.compose_in_roots()?;
+        if real == dir.path().join(&name) {
+            return dir.read(&name);
+        }
+        std::fs::read_to_string(&real)
+            .with_context(|| format!("reading compose file {}", real.display()))
+    }
+
+    /// The stack dir opened under the stacks roots, the compose file name in
+    /// it, and the file's real path: itself when regular, the target of a
+    /// symlink that resolves to a regular file inside the roots.
+    fn compose_in_roots(&self) -> Result<(StackDir, String, PathBuf)> {
+        let roots = crate::tools::stacks_roots()?;
+        let dir = StackDir::open(&self.dir, &roots, false)?
+            .ok_or_else(|| anyhow::anyhow!("stack dir {} does not exist", self.dir))?;
+        let name = self.compose_name();
+        let path = dir.path().join(&name);
+        let real = match dir.stat(&name)? {
+            Some(st) if st.kind == fsat::Kind::File => path,
+            Some(st) if st.kind == fsat::Kind::Symlink => {
+                file_in_roots(&path, &roots).ok_or_else(|| {
+                    anyhow::anyhow!("compose file {} is not a regular file", path.display())
+                })?
+            }
+            Some(_) => anyhow::bail!("compose file {} is not a regular file", path.display()),
+            None => anyhow::bail!("no compose file found in {}", dir.path().display()),
+        };
+        Ok((dir, name, real))
     }
 
     /// Read the `.env` contents if present. Missing file, or a symlink in
@@ -146,11 +172,13 @@ impl StackRow {
             Some(staged) => staged.temp_path(),
             None => match dir.stat(&name)? {
                 Some(st) if st.kind == fsat::Kind::File => dir.path().join(&name),
-                Some(st)
-                    if st.kind == fsat::Kind::Symlink
-                        && regular_file_in_roots(&dir.path().join(&name), stacks_roots) =>
-                {
-                    dir.path().join(&name)
+                Some(st) if st.kind == fsat::Kind::Symlink => {
+                    file_in_roots(&dir.path().join(&name), stacks_roots).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "compose file '{name}' in {} is not a regular file",
+                            dir.path().display()
+                        )
+                    })?
                 }
                 Some(_) => anyhow::bail!(
                     "compose file '{name}' in {} is not a regular file",
@@ -208,7 +236,8 @@ impl StackRow {
     /// The [`Compose`] project of [`compose_path`](Self::compose_path).
     /// Errors when that file does not exist.
     pub fn compose(&self) -> Result<Compose, crate::ComposeError> {
-        Compose::at(&self.compose_path())
+        let (_, _, real) = self.compose_in_roots()?;
+        Compose::at(&real)
             .ok_or_else(|| crate::ComposeError::NoComposeFile(PathBuf::from(&self.dir)))
     }
 }
@@ -994,7 +1023,11 @@ pub async fn discover(docker: &bollard::Docker) -> Result<Vec<StackRow>> {
         ))
         .await
         .map_err(|e| anyhow::anyhow!("list compose containers: {e}"))?;
-    Ok(from_labels(&containers, &list()?))
+    let roots = crate::tools::stacks_roots()?;
+    Ok(from_labels(&containers, &list()?)
+        .into_iter()
+        .filter(|r| matches!(StackDir::open(&r.dir, &roots, false), Ok(Some(_))))
+        .collect())
 }
 
 pub async fn all(docker: Option<&bollard::Docker>) -> Result<Vec<StackRow>> {
@@ -1138,23 +1171,37 @@ pub async fn require_registered_here(name: &str) -> Result<StackRow> {
 /// Whether `path` is a regular file, or a symlink resolving to one inside
 /// one of `roots`.
 pub fn regular_file_in_roots(path: &Path, roots: &[String]) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
+    file_in_roots(path, roots).is_some()
+}
+
+/// The path to open for `path` under [`regular_file_in_roots`]: `path`
+/// itself when regular, the symlink's resolved target otherwise.
+pub fn file_in_roots(path: &Path, roots: &[String]) -> Option<PathBuf> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
     if meta.is_file() {
-        return true;
+        return Some(path.to_path_buf());
     }
     if !meta.file_type().is_symlink() {
-        return false;
+        return None;
     }
-    let Ok(real) = path.canonicalize() else {
-        return false;
-    };
-    real.is_file()
+    let real = path.canonicalize().ok()?;
+    (real.is_file()
         && roots
             .iter()
             .filter_map(|r| Path::new(r).canonicalize().ok())
-            .any(|r| real.starts_with(r))
+            .any(|r| real.starts_with(r)))
+    .then_some(real)
+}
+
+/// Refuse a discovered row: changing a stack needs it registered.
+pub fn ensure_registered(row: &StackRow) -> Result<()> {
+    if exists(&row.name)? {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "stack '{}' is a discovered compose project, not a registered one; adopt it with docker.stack_allow (`dir` + `approve_current`) before changing it",
+        row.name
+    )
 }
 
 /// Whether a stack with this name is registered.

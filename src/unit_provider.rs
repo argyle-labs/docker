@@ -250,6 +250,7 @@ impl DockerUnitProvider {
     async fn stack_detail(&self, args: DetailArgs) -> Result<VerbOutcome> {
         let row = stacks::find(&args.id.id, self.adapter.present_client().as_ref()).await?;
         if args.query.kind.as_deref() == Some("coverage") {
+            stacks::ensure_registered(&row)?;
             let (project, volumes) = self.stack_volumes(&row).await?;
             let policies = volume_coverage::policies(&row.name)?;
             let raw = ownership::refresh(&row)
@@ -2582,7 +2583,7 @@ async fn list_stack_members(
     docker: &bollard::Docker,
 ) -> Result<std::collections::HashMap<String, StackRow>> {
     use bollard::query_parameters::ListContainersOptionsBuilder;
-    let rows = stacks::all(Some(docker)).await?;
+    let rows = stacks::list()?;
     let filters =
         std::collections::HashMap::from([("label", vec![COMPOSE_WORKING_DIR_LABEL.to_string()])]);
     let containers = docker

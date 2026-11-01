@@ -677,11 +677,17 @@ const WELL_KNOWN_SOCKETS: &[&str] = &["/var/run/docker.sock", "/run/docker.sock"
 /// A path whose existence cannot be checked (EACCES on a parent) counts as
 /// present, so connecting reports the real error instead of "not found".
 fn first_existing_socket<P: AsRef<str>>(paths: &[P]) -> Option<String> {
-    paths
-        .iter()
-        .map(AsRef::as_ref)
-        .find(|p| std::path::Path::new(p).try_exists().unwrap_or(true))
-        .map(|p| format!("unix://{p}"))
+    let mut denied = None;
+    for p in paths.iter().map(AsRef::as_ref) {
+        match std::path::Path::new(p).try_exists() {
+            Ok(true) => return Some(format!("unix://{p}")),
+            Ok(false) => {}
+            Err(_) => {
+                denied.get_or_insert(p);
+            }
+        }
+    }
+    denied.map(|p| format!("unix://{p}"))
 }
 
 /// Socket paths probed after the registered runtime and `DOCKER_HOST`: the
@@ -703,8 +709,8 @@ pub fn docker_absent() -> Result<bool> {
 
 /// Resolve the `DOCKER_HOST` to inject, trying every source in order:
 /// 1. the first enabled registered runtime (socket/tcp),
-/// 2. a non-empty `DOCKER_HOST`,
-/// 3. colima's default socket,
+/// 2. colima's default socket,
+/// 3. a non-empty `DOCKER_HOST`,
 /// 4. a rootless or system docker socket that exists (covers Unraid, Alpine
 ///    LXCs and any host running the engine without registration).
 ///
@@ -714,14 +720,14 @@ pub fn resolve_docker_host() -> Result<Option<String>> {
     if let Some(host) = active_host()? {
         return Ok(Some(host));
     }
-    if let Some(host) = std::env::var("DOCKER_HOST").ok().filter(|h| !h.is_empty()) {
-        return Ok(Some(host));
-    }
     if let Ok(home) = std::env::var("HOME") {
         let colima = format!("{home}/.colima/default/docker.sock");
         if std::path::Path::new(&colima).exists() {
             return Ok(Some(format!("unix://{colima}")));
         }
+    }
+    if let Some(host) = std::env::var("DOCKER_HOST").ok().filter(|h| !h.is_empty()) {
+        return Ok(Some(host));
     }
     // SAFETY: geteuid has no preconditions and cannot fail.
     let uid = unsafe { libc::geteuid() };
