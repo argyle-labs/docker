@@ -63,23 +63,20 @@ pub use compose::{Compose, ComposeError, ServiceStatus, ServiceSummary};
 pub use containers::ContainerSummary;
 pub use engine::{Engine, EngineStatus};
 
-/// Resolve the absolute path of the `docker` CLI for daemon environments
-/// where /opt/homebrew/bin etc. aren't on PATH. Falls back to bare `docker`
-/// when nothing is found.
 pub fn resolve_docker_bin() -> &'static str {
     static DOCKER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DOCKER.get_or_init(|| {
-        for candidate in &[
+        let well_known = [
             "/opt/homebrew/bin/docker",
             "/usr/local/bin/docker",
             "/usr/bin/docker",
             "/snap/bin/docker",
-        ] {
-            if std::path::Path::new(candidate).exists() {
-                return candidate.to_string();
-            }
-        }
-        "docker".to_string()
+        ]
+        .map(std::path::Path::new);
+        plugin_toolkit::path::resolve_bin("docker", None, None, &well_known).map_or_else(
+            |_| "docker".to_string(),
+            |p| p.to_string_lossy().into_owned(),
+        )
     })
 }
 
@@ -111,9 +108,10 @@ const PASSED_ENV: &[&str] = &[
     "DOCKER_CERT_PATH",
 ];
 
-/// `KEY=value` for each of [`PASSED_ENV`] that `get` has, with `host` in
-/// place of `DOCKER_HOST` when given.
-fn passed_env(get: impl Fn(&str) -> Option<String>, host: Option<String>) -> Vec<String> {
+fn passed_env(
+    get: impl Fn(&str) -> Option<String>,
+    host: Option<String>,
+) -> Vec<(&'static str, String)> {
     PASSED_ENV
         .iter()
         .filter_map(|key| {
@@ -121,237 +119,68 @@ fn passed_env(get: impl Fn(&str) -> Option<String>, host: Option<String>) -> Vec
                 ("DOCKER_HOST", Some(h)) => Some(h.clone()),
                 _ => get(key),
             };
-            value.map(|v| format!("{key}={v}"))
+            value.map(|v| (*key, v))
         })
         .collect()
 }
 
-async fn clean_argv(program: &str) -> plugin_toolkit::anyhow::Result<Vec<String>> {
-    let env = passed_env(|k| std::env::var(k).ok(), docker_host().await?);
-    Ok(env_argv(env, program))
-}
-
-fn env_argv(env: Vec<String>, program: &str) -> Vec<String> {
-    std::iter::once("-i".to_string())
-        .chain(env)
-        .chain(std::iter::once(program.to_string()))
-        .collect()
-}
-
-/// `program` under `env -i`, with only [`PASSED_ENV`] and the resolved
-/// engine's `DOCKER_HOST`. The toolkit's `Command` cannot clear the
-/// environment itself.
 pub async fn clean_command(
     program: &str,
 ) -> plugin_toolkit::anyhow::Result<plugin_toolkit::process::Command> {
-    Ok(plugin_toolkit::process::Command::new("/usr/bin/env").args(clean_argv(program).await?))
+    let env = passed_env(|k| std::env::var(k).ok(), docker_host().await?);
+    Ok(plugin_toolkit::process::Command::new(program)
+        .env_clear()
+        .envs(env))
 }
 
-/// Run the docker CLI with `args`, returning stdout,
-/// under the same environment as [`clean_command`]. The child leads its own
-/// process group, and every lingering descendant in that group is killed on
-/// every return, including timeout and cancellation; the toolkit's `Command`
-/// cannot set a process group or expose the pid.
 pub async fn run(args: &[&str]) -> plugin_toolkit::anyhow::Result<String> {
-    let mut cmd = std::process::Command::new("/usr/bin/env");
-    cmd.args(clean_argv(resolve_docker_bin()).await?).args(args);
-    run_within(cmd, CLI_BUDGET).await
+    run_within(
+        clean_command(resolve_docker_bin()).await?.args(args),
+        CLI_BUDGET,
+    )
+    .await
 }
 
-/// [`run`], returning stdout and stderr apart.
 pub async fn run_with_stderr(args: &[&str]) -> plugin_toolkit::anyhow::Result<(String, String)> {
-    let mut cmd = std::process::Command::new("/usr/bin/env");
-    cmd.args(clean_argv(resolve_docker_bin()).await?).args(args);
-    run_split(cmd, CLI_BUDGET, &mut Vec::new()).await
+    run_split(
+        clean_command(resolve_docker_bin()).await?.args(args),
+        CLI_BUDGET,
+    )
+    .await
 }
 
 const CLI_BUDGET: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+#[cfg(not(test))]
 const DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
-const POLL_MIN: std::time::Duration = std::time::Duration::from_millis(5);
-const POLL_MAX: std::time::Duration = std::time::Duration::from_millis(50);
-
-struct GroupGuard {
-    child: Option<std::process::Child>,
-    pgid: libc::pid_t,
-}
-
-impl GroupGuard {
-    fn kill_group(&self) {
-        unsafe {
-            libc::killpg(self.pgid, libc::SIGKILL);
-        }
-    }
-
-    fn leader_exited(&self) -> std::io::Result<bool> {
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let rc = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                self.pgid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
-        };
-        if rc != 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::ECHILD) {
-                return Ok(true);
-            }
-            return Err(err);
-        }
-        Ok(info.si_signo != 0)
-    }
-}
-
-impl Drop for GroupGuard {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            self.kill_group();
-            if !matches!(child.try_wait(), Ok(Some(_))) {
-                std::thread::spawn(move || {
-                    child.wait().ok();
-                });
-            }
-        }
-    }
-}
-
-struct StopOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-fn drain(
-    pipe: Option<impl std::io::Read + std::os::fd::AsRawFd + Send + 'static>,
-    slot: usize,
-    tx: std::sync::mpsc::Sender<(usize, Vec<u8>)>,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut p) = pipe {
-            let fd = p.as_raw_fd();
-            unsafe {
-                let flags = libc::fcntl(fd, libc::F_GETFL);
-                if flags >= 0 {
-                    libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
-                }
-            }
-            let mut chunk = [0u8; 65536];
-            let mut pause = POLL_MIN;
-            loop {
-                match p.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        buf.extend_from_slice(&chunk[..n]);
-                        pause = POLL_MIN;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                            break;
-                        }
-                        std::thread::sleep(pause);
-                        pause = (pause * 2).min(POLL_MAX);
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
-            }
-        }
-        tx.send((slot, buf)).ok();
-    })
-}
-
-async fn collect(
-    rx: std::sync::mpsc::Receiver<(usize, Vec<u8>)>,
-) -> plugin_toolkit::anyhow::Result<[Vec<u8>; 2]> {
-    let mut bufs = [Vec::new(), Vec::new()];
-    let mut pending = 2;
-    let deadline = std::time::Instant::now() + DRAIN_BUDGET;
-    let mut pause = POLL_MIN;
-    while pending > 0 {
-        match rx.try_recv() {
-            Ok((slot, buf)) => {
-                bufs[slot] = buf;
-                pending -= 1;
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                if std::time::Instant::now() >= deadline {
-                    break;
-                }
-                plugin_toolkit::time::sleep(pause).await;
-                pause = (pause * 2).min(POLL_MAX);
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
-        }
-    }
-    if pending > 0 {
-        plugin_toolkit::anyhow::bail!(
-            "output drain exceeded budget; a process outside the group holds the pipe"
-        );
-    }
-    Ok(bufs)
-}
+#[cfg(test)]
+const DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
 
 async fn run_within(
-    cmd: std::process::Command,
+    cmd: plugin_toolkit::process::Command,
     budget: std::time::Duration,
 ) -> plugin_toolkit::anyhow::Result<String> {
-    run_tracked(cmd, budget, &mut Vec::new()).await
-}
-
-async fn run_tracked(
-    cmd: std::process::Command,
-    budget: std::time::Duration,
-    drains: &mut Vec<std::thread::JoinHandle<()>>,
-) -> plugin_toolkit::anyhow::Result<String> {
-    let (stdout, stderr) = run_split(cmd, budget, drains).await?;
+    let (stdout, stderr) = run_split(cmd, budget).await?;
     Ok(if stdout.is_empty() { stderr } else { stdout })
 }
 
 async fn run_split(
-    mut cmd: std::process::Command,
+    cmd: plugin_toolkit::process::Command,
     budget: std::time::Duration,
-    drains: &mut Vec<std::thread::JoinHandle<()>>,
 ) -> plugin_toolkit::anyhow::Result<(String, String)> {
-    use std::os::unix::process::CommandExt;
-    let mut child = cmd
-        .process_group(0)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    let stop = StopOnDrop(Default::default());
-    drains.push(drain(child.stdout.take(), 0, tx.clone(), stop.0.clone()));
-    drains.push(drain(child.stderr.take(), 1, tx, stop.0.clone()));
-    let mut guard = GroupGuard {
-        pgid: child.id() as libc::pid_t,
-        child: Some(child),
+    let Some(out) = cmd
+        .kill_process_group_on_exit()
+        .drain_budget(DRAIN_BUDGET)
+        .output_within(budget)
+        .await?
+    else {
+        plugin_toolkit::anyhow::bail!(
+            "docker CLI timed out after {:?} and was killed; the daemon-side operation may still be running",
+            budget
+        );
     };
-    let deadline = std::time::Instant::now() + budget;
-    let mut pause = POLL_MIN;
-    while !guard.leader_exited()? {
-        if std::time::Instant::now() >= deadline {
-            drop(guard);
-            plugin_toolkit::anyhow::bail!(
-                "docker CLI timed out after {:?} and was killed; the daemon-side operation may still be running",
-                budget
-            );
-        }
-        plugin_toolkit::time::sleep(pause).await;
-        pause = (pause * 2).min(POLL_MAX);
-    }
-    guard.kill_group();
-    let mut leader = guard.child.take().expect("leader present");
-    let status = leader.wait()?;
-    let [out, err] = collect(rx).await?;
-    let stdout = String::from_utf8_lossy(&out).to_string();
-    let stderr = String::from_utf8_lossy(&err).to_string();
-    if !status.success() {
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if !out.status.success {
         let why = if stderr.trim().is_empty() {
             &stdout
         } else {
@@ -387,10 +216,8 @@ mod tests {
         }
     }
 
-    fn sh(script: &str) -> std::process::Command {
-        let mut cmd = std::process::Command::new("/bin/sh");
-        cmd.args(["-c", script]);
-        cmd
+    fn sh(script: &str) -> plugin_toolkit::process::Command {
+        plugin_toolkit::process::Command::new("/bin/sh").args(["-c", script])
     }
 
     #[test]
@@ -589,11 +416,9 @@ mod tests {
             f = fifo.display(),
             d = dir.display()
         );
-        let mut drains = Vec::new();
-        let err = plugin_toolkit::reactor::block_on(run_tracked(
+        let err = plugin_toolkit::reactor::block_on(run_within(
             sh(&script),
             std::time::Duration::from_secs(20),
-            &mut drains,
         ))
         .unwrap_err();
         let pid: libc::pid_t = std::fs::read_to_string(dir.join("pid"))
@@ -605,29 +430,12 @@ mod tests {
             libc::kill(pid, libc::SIGKILL);
         }
         drop(dir);
-        let finished = drains.into_iter().all(|h| h.join().is_ok());
-        assert!(err.to_string().contains("drain exceeded budget"), "{err}");
-        assert!(finished, "drain threads still running after the budget");
-    }
-
-    #[test]
-    fn the_argv_clears_the_environment_and_passes_only_the_allowlist() {
-        let env = passed_env(
-            |k| match k {
-                "PATH" => Some("/usr/bin".to_string()),
-                "AWS_SECRET_ACCESS_KEY" => Some("leak".to_string()),
-                _ => None,
-            },
-            Some("unix:///d.sock".into()),
-        );
-        assert_eq!(
-            env_argv(env, "docker"),
-            [
-                "-i",
-                "PATH=/usr/bin",
-                "DOCKER_HOST=unix:///d.sock",
-                "docker"
-            ]
+        assert!(
+            err.downcast_ref::<std::io::Error>()
+                .and_then(|e| e.get_ref())
+                .and_then(|e| e.downcast_ref::<plugin_toolkit::process::PipeHeldOpen>())
+                .is_some(),
+            "{err}"
         );
     }
 
@@ -641,11 +449,17 @@ mod tests {
         };
         assert_eq!(
             passed_env(env, None),
-            ["PATH=/usr/bin", "DOCKER_HOST=unix:///inherited.sock"]
+            [
+                ("PATH", "/usr/bin".to_string()),
+                ("DOCKER_HOST", "unix:///inherited.sock".to_string())
+            ]
         );
         assert_eq!(
             passed_env(env, Some("unix:///registered.sock".into())),
-            ["PATH=/usr/bin", "DOCKER_HOST=unix:///registered.sock"]
+            [
+                ("PATH", "/usr/bin".to_string()),
+                ("DOCKER_HOST", "unix:///registered.sock".to_string())
+            ]
         );
     }
 
