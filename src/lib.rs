@@ -440,6 +440,30 @@ mod tests {
     }
 
     #[test]
+    fn a_clean_command_child_sees_only_allowlisted_variables() {
+        let withheld: Vec<String> = std::env::vars()
+            .map(|(k, _)| k)
+            .filter(|k| !PASSED_ENV.contains(&k.as_str()))
+            .collect();
+        assert!(!withheld.is_empty());
+        let out = crate::test_support::with_db(|| {
+            plugin_toolkit::reactor::block_on(async {
+                run_within(
+                    clean_command("/usr/bin/env").await?,
+                    std::time::Duration::from_secs(10),
+                )
+                .await
+            })
+        })
+        .0
+        .unwrap();
+        for line in out.lines() {
+            let key = line.split('=').next().unwrap_or_default();
+            assert!(PASSED_ENV.contains(&key), "{key} leaked: {out}");
+        }
+    }
+
+    #[test]
     fn only_the_listed_variables_reach_a_child() {
         let env = |k: &str| match k {
             "PATH" => Some("/usr/bin".to_string()),

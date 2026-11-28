@@ -49,11 +49,9 @@ pub async fn status() -> EngineStatus {
             running: false,
         };
     }
-    let ping = Command::new(super::resolve_docker_bin())
-        .args(["info", "--format", "{{.ServerVersion}}"])
-        .output()
-        .await;
-    let running = ping.map(|o| o.status.success).unwrap_or(false);
+    let running = super::run(&["info", "--format", "{{.ServerVersion}}"])
+        .await
+        .is_ok();
     EngineStatus {
         engine: if running {
             Engine::Desktop
