@@ -42,6 +42,7 @@ pub mod policy;
 pub mod prune;
 pub mod registration;
 pub mod runtime_adapter;
+pub mod stack_dir_access;
 pub mod stack_health;
 pub mod stack_manifest;
 pub mod stack_move;

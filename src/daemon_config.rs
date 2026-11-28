@@ -931,6 +931,15 @@ pub fn privileged_ops() -> PrivilegedOps {
                 &update(Path::new("/"), &args).await?,
             )?)
         })
+        .op(
+            crate::stack_dir_access::GRANT_OP,
+            |p: crate::stack_dir_access::GrantPayload| async move {
+                let caller = caller_uid(std::env::var(CALLER_UID_ENV).ok().as_deref());
+                authorize_privileged(caller, is_root())?;
+                let uid = caller.context("no caller uid")?;
+                crate::stack_dir_access::grant(p, uid).await
+            },
+        )
 }
 
 pub fn detail(root: &Path) -> Result<DaemonConfigDetail> {

@@ -118,7 +118,7 @@ vocabulary spans both). Every operation is available through `unit` list / detai
 | **tail** stack logs | `detail` | `id.kind = "stack"`, `query.kind = "logs"` |
 | **edit** (rewrite YAML/env, no deploy) | `update` | `action = "edit"`, `{ compose_yaml?, compose_env? }` |
 | **audit** (lint: restart policy, bind sources, named volumes, an override file a discovered project's labels leave out) | `detail` | `query.kind = "audit"`, optional `query.extra = { managed_roots }` |
-| **fix** audit findings against the daemon's managed roots (`dryRun` shows the diff) | `update` | `action = "fix"`, `{ dryRun?, items? }` |
+| **fix** audit findings against the daemon's managed roots (`dryRun` shows the diff); a `dir_write:<dir>` finding (orca cannot write the stack dir) is repaired through `orca admin plugin-apply` on that dir only, and only when a compose container on the local engine has it as `working_dir` with the compose file in its config files: group write when the dir's group is, or can harmlessly become, orca's private group (not setgid), else an ACL via `setfacl`, else a refusal naming the command | `update` | `action = "fix"`, `{ dryRun?, items? }` |
 | **coverage** of named volumes by the stack backup, plus anonymous and unlabeled volumes | `detail` | `query.kind = "coverage"` |
 | **convert anonymous volumes** to labeled named volumes, copying and verifying the data (`dryRun` plans) | `update` | `action = "label_volumes"`, `{ dryRun?, items? }` |
 | **declare** how a named volume is backed up (`dryRun` plans) | `update` | `action = "volume_policy"`, `{ volume, strategy?: export\|dump, service?, command?, dryRun? }` |

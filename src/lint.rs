@@ -84,6 +84,9 @@ pub enum FindingKind {
     /// An override file next to the compose file that the running project's
     /// labels do not list, so compose does not load it for this project.
     IgnoredOverride,
+    /// The plugin user cannot create files in the stack dir, where every
+    /// compose write is staged.
+    DirNotWritable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -494,9 +497,10 @@ fn set_in_override(lines: &[String], f: &Finding) -> bool {
                     .any(|l| rewrite_volume_source(l, &f.current, "").is_some())
             })
         }
-        FindingKind::NamedVolume | FindingKind::BindWholeRoot | FindingKind::IgnoredOverride => {
-            false
-        }
+        FindingKind::NamedVolume
+        | FindingKind::BindWholeRoot
+        | FindingKind::IgnoredOverride
+        | FindingKind::DirNotWritable => false,
     }
 }
 

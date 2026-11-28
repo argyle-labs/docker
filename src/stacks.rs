@@ -930,7 +930,8 @@ fn staging_error(e: std::io::Error, temp: &str, dir: &Path) -> anyhow::Error {
         // SAFETY: geteuid has no preconditions and cannot fail.
         let uid = unsafe { libc::geteuid() };
         return anyhow::anyhow!(
-            "cannot write in stack dir {}: permission denied for uid {uid}; orca stages {temp} there and renames it into place, so the orca user needs write access to {} (owner or group write)",
+            "cannot write in stack dir {}: permission denied for uid {uid}; orca stages {temp} there and renames it into place, so the orca user needs write access to {} (owner or group write); the stack's `fix` action repairs it (finding dir_write:{})",
+            dir.display(),
             dir.display(),
             dir.display()
         );

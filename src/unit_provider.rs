@@ -549,7 +549,10 @@ impl DockerUnitProvider {
             },
         };
         let roots = lint::managed_roots(None);
-        let findings = stack_findings(row, &roots).await?;
+        let (grants, findings): (Vec<_>, Vec<_>) = stack_findings(row, &roots)
+            .await?
+            .into_iter()
+            .partition(|f| f.kind == lint::FindingKind::DirNotWritable);
         let allowed = crate::stacks::allowed_roots()?;
         let yaml = row.read_compose(&allowed)?;
         let override_yaml = row
@@ -559,7 +562,11 @@ impl DockerUnitProvider {
             .and_then(|o| o.file_name())
             .map(|o| row.read_file(&o.to_string_lossy(), &allowed))
             .transpose()?;
-        let (result, new_yaml) = fix_result(&yaml, override_yaml.as_deref(), &findings, &p)?;
+        let (result, new_yaml) =
+            fix_result(&yaml, override_yaml.as_deref(), &findings, &grants, &p)?;
+        if !result.dry_run && grants.iter().any(|g| result.applied.contains(&g.id)) {
+            crate::stack_dir_access::repair(&row.dir, &row.file).await?;
+        }
         if let Some(new_yaml) = new_yaml {
             row.write_compose_if_unchanged(
                 &new_yaml,
@@ -1779,6 +1786,7 @@ async fn stack_findings(row: &StackRow, roots: &[String]) -> Result<Vec<Finding>
         std::path::Path::new(&row.dir),
         &row.files,
     ));
+    findings.extend(crate::stack_dir_access::finding(&row.dir));
     Ok(findings)
 }
 
@@ -1809,6 +1817,7 @@ fn fix_result(
     yaml: &str,
     override_yaml: Option<&str>,
     findings: &[Finding],
+    grants: &[Finding],
     p: &StackFixPayload,
 ) -> Result<(StackFixResult, Option<String>)> {
     let fixable: Vec<String> = findings
@@ -1828,10 +1837,18 @@ fn fix_result(
             None => String::new(),
         })
     };
+    let grant = |f: &Finding| {
+        PlannedChange::new(&f.id, "grant_write").with_detail(f.proposed.clone().unwrap_or_default())
+    };
     if p.dry_run {
         let result = StackFixResult {
             dry_run: true,
-            changes: planned.applied.iter().map(change).collect(),
+            changes: planned
+                .applied
+                .iter()
+                .map(change)
+                .chain(grants.iter().map(grant))
+                .collect(),
             diff: lint::diff(yaml, &planned.yaml),
             applied: Vec::new(),
             not_fixed: planned.not_fixed,
@@ -1841,8 +1858,17 @@ fn fix_result(
         };
         return Ok((result, None));
     }
-    crate::execute::require_confirmed(FIX_TOOL, &p.items, &planned.applied)?;
-    let (act, dropped) = crate::execute::intersect(&p.items, &planned.applied);
+    let current: Vec<String> = planned
+        .applied
+        .iter()
+        .cloned()
+        .chain(grants.iter().map(|g| g.id.clone()))
+        .collect();
+    crate::execute::require_confirmed(FIX_TOOL, &p.items, &current)?;
+    let (act, dropped) = crate::execute::intersect(&p.items, &current);
+    let (granted, act): (Vec<_>, Vec<_>) = act
+        .into_iter()
+        .partition(|id| grants.iter().any(|g| &g.id == id));
     let outcome = lint::apply_fixes(yaml, override_yaml, findings, &act);
     let mut not_fixed = outcome.not_fixed;
     not_fixed.extend(dropped.into_iter().map(|id| NotFixed {
@@ -1852,9 +1878,14 @@ fn fix_result(
     let write = (!outcome.applied.is_empty()).then(|| outcome.yaml.clone());
     let result = StackFixResult {
         dry_run: false,
-        changes: outcome.applied.iter().map(change).collect(),
+        changes: outcome
+            .applied
+            .iter()
+            .map(change)
+            .chain(grants.iter().filter(|g| granted.contains(&g.id)).map(grant))
+            .collect(),
         diff: lint::diff(yaml, &outcome.yaml),
-        applied: outcome.applied,
+        applied: outcome.applied.into_iter().chain(granted).collect(),
         not_fixed,
         how_to_execute: None,
     };
@@ -3615,6 +3646,7 @@ mod tests {
             FIX_YAML,
             None,
             &fix_findings(),
+            &[],
             &StackFixPayload {
                 dry_run: true,
                 ..Default::default()
@@ -3634,13 +3666,58 @@ mod tests {
         assert!(!targets.contains(&"volume:app:data"));
     }
 
+    fn dir_grant() -> Finding {
+        Finding {
+            id: "dir_write:/srv/s".into(),
+            kind: lint::FindingKind::DirNotWritable,
+            service: String::new(),
+            detail: String::new(),
+            current: "/srv/s".into(),
+            proposed: Some("grant uid 999 write on /srv/s only".into()),
+            fixable: true,
+        }
+    }
+
+    #[test]
+    fn fix_plans_a_dir_write_grant_beside_the_rewrites() {
+        let p = StackFixPayload {
+            dry_run: true,
+            ..Default::default()
+        };
+        let (result, _) = fix_result(FIX_YAML, None, &fix_findings(), &[dir_grant()], &p).unwrap();
+        let grant = result
+            .changes
+            .iter()
+            .find(|c| c.target == "dir_write:/srv/s")
+            .expect("a grant change");
+        assert_eq!(grant.action, "grant_write");
+    }
+
+    #[test]
+    fn fix_executes_a_confirmed_dir_grant_alone() {
+        let p = StackFixPayload {
+            dry_run: false,
+            items: vec!["dir_write:/srv/s".into()],
+        };
+        let (result, write) =
+            fix_result(FIX_YAML, None, &fix_findings(), &[dir_grant()], &p).unwrap();
+        assert_eq!(result.applied, vec!["dir_write:/srv/s"]);
+        assert!(result.not_fixed.is_empty(), "{:?}", result.not_fixed);
+        assert!(write.is_none());
+        let p = StackFixPayload {
+            dry_run: false,
+            ..Default::default()
+        };
+        assert!(fix_result(FIX_YAML, None, &[], &[dir_grant()], &p).is_err());
+    }
+
     #[test]
     fn fix_execute_writes_only_confirmed_items_still_applicable() {
         let p = StackFixPayload {
             dry_run: false,
             items: vec!["restart:app".into(), "restart:gone".into()],
         };
-        let (result, write) = fix_result(FIX_YAML, None, &fix_findings(), &p).unwrap();
+        let (result, write) = fix_result(FIX_YAML, None, &fix_findings(), &[], &p).unwrap();
         assert!(!result.dry_run);
         assert_eq!(result.applied, vec!["restart:app"]);
         assert_eq!(result.not_fixed[0].id, "restart:gone");
@@ -4307,7 +4384,7 @@ mod tests {
             dry_run: false,
             ..Default::default()
         };
-        let err = fix_result(FIX_YAML, None, &fix_findings(), &p).unwrap_err();
+        let err = fix_result(FIX_YAML, None, &fix_findings(), &[], &p).unwrap_err();
         assert!(err.to_string().contains("items from the dry run"), "{err}");
     }
 
