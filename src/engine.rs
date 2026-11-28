@@ -26,6 +26,8 @@ pub struct EngineStatus {
 ///   colima binary in known locations (installed but stopped).
 /// - Otherwise we ping `docker info`; if that succeeds, Desktop is running.
 /// - Else `None`.
+const PING_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub async fn status() -> EngineStatus {
     let home = std::env::var("HOME").unwrap_or_default();
     let colima_sock = format!("{home}/.colima/default/docker.sock");
@@ -49,7 +51,7 @@ pub async fn status() -> EngineStatus {
             running: false,
         };
     }
-    let running = super::run(&["info", "--format", "{{.ServerVersion}}"])
+    let running = super::run_bounded(&["info", "--format", "{{.ServerVersion}}"], PING_BUDGET)
         .await
         .is_ok();
     EngineStatus {

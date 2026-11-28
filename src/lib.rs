@@ -134,9 +134,16 @@ pub async fn clean_command(
 }
 
 pub async fn run(args: &[&str]) -> plugin_toolkit::anyhow::Result<String> {
+    run_bounded(args, CLI_BUDGET).await
+}
+
+pub(crate) async fn run_bounded(
+    args: &[&str],
+    budget: std::time::Duration,
+) -> plugin_toolkit::anyhow::Result<String> {
     run_within(
         clean_command(resolve_docker_bin()).await?.args(args),
-        CLI_BUDGET,
+        budget,
     )
     .await
 }
