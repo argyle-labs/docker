@@ -163,6 +163,7 @@ fn probe(url: &str) -> Option<bool> {
         follow_redirects: None,
         connect_timeout_ms: Some(2_000),
         retry: Some(false),
+        pin_sha256: None,
     };
     for attempt in 0..PROBE_ATTEMPTS {
         if attempt > 0 {
