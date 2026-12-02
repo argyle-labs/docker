@@ -51,7 +51,7 @@ pub fn non_admins() -> Vec<ToolCtx> {
 
 pub fn assert_admin_refusal(err: &str) {
     assert!(
-        err.contains("requires role 'admin'") || err.contains("no caller identity"),
+        err.contains("permission denied (ref ") && !err.contains("admin"),
         "{err}"
     );
 }

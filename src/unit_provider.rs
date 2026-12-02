@@ -5202,10 +5202,7 @@ mod tests {
                 Ok(other) => panic!("backup must return its BackupRef, got {other:?}"),
                 Err(e) => {
                     let e = format!("{e:#}");
-                    assert!(
-                        !e.contains("caller identity") && !e.contains("requires role"),
-                        "{e}"
-                    );
+                    assert!(!e.contains("permission denied"), "{e}");
                 }
             }
             let not_admin = plugin_toolkit::reactor::block_on(provider.do_update(UpdateArgs {
@@ -5291,7 +5288,7 @@ mod tests {
                 .unwrap_err()
                 .to_string();
                 assert!(
-                    err.contains("caller identity") || err.contains("requires role"),
+                    err.contains("permission denied (ref ") && !err.contains("admin"),
                     "{action} {who:?}: {err}"
                 );
             }
