@@ -152,14 +152,6 @@ fn stack_adoption(args: &UpdateArgs) -> stacks::Adoption {
     )
 }
 
-/// Admin, failing closed: a request with no verified caller is refused.
-fn require_admin(
-    subject: &str,
-    caller: Option<&plugin_toolkit::contract::CallerIdentity>,
-) -> Result<()> {
-    crate::execute::require_caller_admin(subject, caller)
-}
-
 pub struct DockerUnitProvider {
     adapter: &'static DockerAdapter,
     hostname: String,
@@ -1031,7 +1023,7 @@ impl DockerUnitProvider {
             && args.caller.is_none()
             && guard_shaped(args.payload.as_deref());
         if !guard {
-            require_admin(
+            crate::execute::require_caller_admin(
                 &format!("docker {} update", args.id.kind),
                 args.caller.as_ref(),
             )?;
@@ -1111,7 +1103,10 @@ impl DockerUnitProvider {
     }
 
     async fn do_create(&self, args: CreateArgs) -> Result<VerbOutcome> {
-        require_admin(&format!("docker {}", args.action), args.caller.as_ref())?;
+        crate::execute::require_caller_admin(
+            &format!("docker {}", args.action),
+            args.caller.as_ref(),
+        )?;
         let (plan_only, payload) = split_dry_run(args.payload.clone())?;
         if plan_only {
             let target = match args.action.as_str() {
@@ -1188,7 +1183,7 @@ impl DockerUnitProvider {
     /// Never acts: delete's args carry no payload for the opt-in, so the plan
     /// names the `remove` update action that does.
     async fn do_delete(&self, args: DeleteArgs) -> Result<VerbOutcome> {
-        require_admin(
+        crate::execute::require_caller_admin(
             &format!("docker {} delete", args.id.kind),
             args.caller.as_ref(),
         )?;
@@ -1211,7 +1206,7 @@ impl DockerUnitProvider {
     }
 
     async fn do_upsert(&self, args: UpsertArgs) -> Result<VerbOutcome> {
-        require_admin(
+        crate::execute::require_caller_admin(
             &format!("docker {} upsert", args.id.kind),
             args.caller.as_ref(),
         )?;
@@ -5207,10 +5202,7 @@ mod tests {
                 Ok(other) => panic!("backup must return its BackupRef, got {other:?}"),
                 Err(e) => {
                     let e = format!("{e:#}");
-                    assert!(
-                        !e.contains("caller identity") && !e.contains("requires role"),
-                        "{e}"
-                    );
+                    assert!(!e.contains("permission denied"), "{e}");
                 }
             }
             let not_admin = plugin_toolkit::reactor::block_on(provider.do_update(UpdateArgs {
@@ -5296,7 +5288,7 @@ mod tests {
                 .unwrap_err()
                 .to_string();
                 assert!(
-                    err.contains("caller identity") || err.contains("requires role"),
+                    err.contains("permission denied (ref ") && !err.contains("admin"),
                     "{action} {who:?}: {err}"
                 );
             }

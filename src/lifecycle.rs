@@ -695,7 +695,7 @@ mod tests {
                 for err in errs {
                     let err = err.to_string();
                     assert!(
-                        err.contains("requires role 'admin'") || err.contains("no caller identity"),
+                        err.contains("permission denied (ref ") && !err.contains("admin"),
                         "{err}"
                     );
                 }

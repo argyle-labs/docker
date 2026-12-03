@@ -2051,7 +2051,7 @@ mod tests {
         };
         let err = plugin_toolkit::reactor::block_on(docker_prune(args, &ctx_without_caller()))
             .unwrap_err();
-        assert!(err.to_string().contains("no caller identity"), "{err}");
+        assert!(err.to_string().contains("permission denied (ref "), "{err}");
     }
 
     #[test]

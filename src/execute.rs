@@ -10,42 +10,11 @@ use std::collections::BTreeSet;
 use plugin_toolkit::contract::CallerIdentity;
 use plugin_toolkit::prelude::*;
 
+pub use plugin_toolkit::authz::{Admin, require_admin, require_caller_admin, verified_admin};
+
 /// Fail closed: applying changes needs an identified admin caller.
 pub fn authorize_execute(tool: &str, caller: Option<&CallerIdentity>) -> Result<()> {
-    check_admin(&format!("{tool}: execute"), caller)
-}
-
-/// Admin for the dry run too, on tools whose plan alone probes host paths or
-/// decompresses caller-chosen input.
-pub fn require_admin(tool: &str, ctx: &ToolCtx) -> Result<Admin> {
-    verified_admin(tool, ctx.caller().as_ref())
-}
-
-/// Proof that a caller was verified as admin; only [`verified_admin`] makes one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Admin(());
-
-pub fn verified_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<Admin> {
-    check_admin(subject, caller).map(|()| Admin(()))
-}
-
-/// Admin for `subject`, failing closed: no caller is refused.
-pub fn require_caller_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<()> {
-    check_admin(subject, caller)
-}
-
-fn check_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<()> {
-    match caller {
-        Some(c) if c.satisfies("admin") => Ok(()),
-        Some(c) => bail!(
-            "{subject} requires role 'admin'; caller '{}' has '{}'",
-            c.username,
-            c.role
-        ),
-        None => bail!(
-            "{subject} refused: the call carries no caller identity, so admin cannot be verified"
-        ),
-    }
+    require_caller_admin(&format!("{tool}: execute"), caller)
 }
 
 /// Split the operator's confirmed plan against what is valid right now:
@@ -83,35 +52,6 @@ pub fn require_confirmed(tool: &str, confirmed: &[String], current: &[String]) -
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn caller(role: &str) -> CallerIdentity {
-        CallerIdentity {
-            user_id: "u".into(),
-            username: "op".into(),
-            role: role.into(),
-            can_mutate: true,
-        }
-    }
-
-    #[test]
-    fn execute_needs_an_admin_caller() {
-        assert!(authorize_execute("t", Some(&caller("admin"))).is_ok());
-        let err = authorize_execute("t", Some(&caller("user"))).unwrap_err();
-        assert!(err.to_string().contains("requires role 'admin'"), "{err}");
-        let err = authorize_execute("t", None).unwrap_err();
-        assert!(err.to_string().contains("no caller identity"), "{err}");
-    }
-
-    #[test]
-    fn require_caller_admin_fails_closed() {
-        assert!(require_caller_admin("t", Some(&caller("admin"))).is_ok());
-        let err = require_caller_admin("t", None).unwrap_err();
-        assert!(err.to_string().contains("no caller identity"), "{err}");
-        for role in ["member", "user"] {
-            let err = require_caller_admin("t", Some(&caller(role))).unwrap_err();
-            assert!(err.to_string().contains("requires role 'admin'"), "{err}");
-        }
-    }
 
     #[test]
     fn intersect_acts_only_on_confirmed_items_still_valid() {
