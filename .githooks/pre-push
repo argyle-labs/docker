@@ -4,6 +4,14 @@ set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
+gated=0
+while read -r _lref _lsha rref _rsha; do
+  # archive/* refs only preserve old work and are never merged or released.
+  case "$rref" in refs/heads/archive/*) continue ;; esac
+  gated=1
+done
+[ "$gated" = 1 ] || exit 0
+
 echo "==> build"
 cargo build --all-targets -j 2
 
