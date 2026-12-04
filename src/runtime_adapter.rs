@@ -1095,6 +1095,55 @@ mod tests {
     }
 
     #[test]
+    fn several_bindings_with_different_ips_each_report() {
+        let ports = ports_from_json(
+            r#"{"Ports":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"},{"HostIp":"192.168.1.20","HostPort":"8080"}]}}"#,
+        );
+        assert_eq!(
+            ports,
+            vec![
+                published(Some("127.0.0.1"), 8080, 80, "tcp"),
+                published(Some("192.168.1.20"), 8080, 80, "tcp"),
+            ]
+        );
+    }
+
+    #[test]
+    fn sctp_protocol_passes_through() {
+        let ports = ports_from_json(r#"{"Ports":{"3868/sctp":[{"HostIp":"","HostPort":"3868"}]}}"#);
+        assert_eq!(ports, vec![published(None, 3868, 3868, "sctp")]);
+    }
+
+    #[test]
+    fn port_range_reports_one_row_per_port() {
+        let ports = ports_from_json(
+            r#"{"Ports":{"7000/tcp":[{"HostIp":"0.0.0.0","HostPort":"7000"}],"7001/tcp":[{"HostIp":"0.0.0.0","HostPort":"7001"}],"7002/tcp":[{"HostIp":"0.0.0.0","HostPort":"7002"}]}}"#,
+        );
+        assert_eq!(
+            ports,
+            vec![
+                published(None, 7000, 7000, "tcp"),
+                published(None, 7001, 7001, "tcp"),
+                published(None, 7002, 7002, "tcp"),
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_or_non_numeric_host_port_drops_out() {
+        let ports = ports_from_json(
+            r#"{"Ports":{"80/tcp":[{"HostIp":"","HostPort":""},{"HostIp":"","HostPort":"http"}]}}"#,
+        );
+        assert!(ports.is_empty());
+    }
+
+    #[test]
+    fn key_without_protocol_defaults_to_tcp() {
+        let ports = ports_from_json(r#"{"Ports":{"80":[{"HostIp":"","HostPort":"8080"}]}}"#);
+        assert_eq!(ports, vec![published(None, 8080, 80, "tcp")]);
+    }
+
+    #[test]
     fn container_ports_dedupe_binds_differing_only_by_ip() {
         let resp: ContainerInspectResponse = plugin_toolkit::serde_json::from_str(
             r#"{"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"},{"HostIp":"192.168.1.20","HostPort":"8080"}]}}}"#,
