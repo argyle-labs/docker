@@ -507,11 +507,8 @@ pub(crate) fn container_from_inspect(resp: bollard::models::ContainerInspectResp
     let ports = resp
         .network_settings
         .and_then(|n| n.ports)
-        .map(published_ports)
-        .unwrap_or_default()
-        .into_iter()
-        .map(ContainerPort::from)
-        .collect();
+        .map(container_ports)
+        .unwrap_or_default();
 
     let config = resp.config;
     let labels: Vec<(String, String)> = config
@@ -614,6 +611,18 @@ impl From<PublishedPort> for ContainerPort {
 /// into one row per host publish. Exposed-but-unpublished ports carry no
 /// bindings and drop out. Docker lists a wildcard publish once per address
 /// family (`0.0.0.0` and `::`); both collapse to a single wildcard row.
+/// Binds that differ only by host IP become identical once the IP is
+/// dropped; keep one row per host publish.
+fn container_ports(map: PortMap) -> Vec<ContainerPort> {
+    let mut out: Vec<ContainerPort> = Vec::new();
+    for port in published_ports(map).into_iter().map(ContainerPort::from) {
+        if !out.contains(&port) {
+            out.push(port);
+        }
+    }
+    out
+}
+
 fn published_ports(map: PortMap) -> Vec<PublishedPort> {
     let mut out: Vec<PublishedPort> = map
         .into_iter()
@@ -1083,6 +1092,27 @@ mod tests {
     fn unpublished_ports_drop_out() {
         let ports = ports_from_json(r#"{"Ports":{"9000/tcp":null,"9001/tcp":[]}}"#);
         assert!(ports.is_empty());
+    }
+
+    #[test]
+    fn container_ports_dedupe_binds_differing_only_by_ip() {
+        let resp: ContainerInspectResponse = plugin_toolkit::serde_json::from_str(
+            r#"{"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"},{"HostIp":"192.168.1.20","HostPort":"8080"}]}}}"#,
+        )
+        .expect("recorded inspect json parses");
+        let ports = container_ports(
+            resp.network_settings
+                .and_then(|n| n.ports)
+                .unwrap_or_default(),
+        );
+        assert_eq!(
+            ports,
+            vec![ContainerPort {
+                host_port: 8080,
+                container_port: 80,
+                protocol: "tcp".to_string(),
+            }]
+        );
     }
 
     #[test]
