@@ -626,30 +626,23 @@ fn container_ports(map: PortMap) -> Vec<ContainerPort> {
 fn published_ports(map: PortMap) -> Vec<PublishedPort> {
     let mut out: Vec<PublishedPort> = map
         .into_iter()
-        .filter_map(|(key, bindings)| {
+        .flat_map(|(key, bindings)| {
             let (port, proto) = key.split_once('/').unwrap_or((key.as_str(), "tcp"));
-            let container_port = port.parse::<u16>().ok()?;
+            let container_port = port.parse::<u16>().ok();
             let protocol = proto.to_string();
-            Some(
-                bindings
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(move |b| {
-                        let host_port = b.host_port?.parse::<u16>().ok()?;
-                        let host_ip = b
-                            .host_ip
-                            .filter(|ip| !matches!(ip.as_str(), "" | "0.0.0.0" | "::"));
-                        Some(PublishedPort {
-                            host_ip,
-                            host_port,
-                            container_port,
-                            protocol: protocol.clone(),
-                        })
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            bindings.into_iter().flatten().filter_map(move |b| {
+                let host_port = b.host_port?.parse::<u16>().ok()?;
+                let host_ip = b
+                    .host_ip
+                    .filter(|ip| !matches!(ip.as_str(), "" | "0.0.0.0" | "::"));
+                Some(PublishedPort {
+                    host_ip,
+                    host_port,
+                    container_port: container_port?,
+                    protocol: protocol.clone(),
+                })
+            })
         })
-        .flatten()
         .collect();
     out.sort();
     out.dedup();
