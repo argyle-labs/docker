@@ -34,7 +34,7 @@ path = "src/main.rs"
 # not in orca core (orca's `containers` crate is now a bollard-free generic
 # seam).
 #
-# Tracks orca's git main. orca's crates name their sibling deps with
+# The toolkit comes from the gitea registry at `>=`. orca's crates name their sibling deps with
 # `registry = "gitea"`, whose index comes from `CARGO_REGISTRIES_GITEA_INDEX` in
 # CI and from the user-level `~/.cargo/config.toml` locally; a local `[patch]`
 # onto an orca checkout goes in the git-ignored `.cargo/config.toml`.
