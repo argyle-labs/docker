@@ -15,8 +15,8 @@ use bollard::Docker;
 use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, StartExecResults};
 use bollard::models::{
-    ContainerStateStatusEnum, HealthStatusEnum, MountPoint, RestartPolicy as DockerRestartPolicy,
-    RestartPolicyNameEnum,
+    ContainerStateStatusEnum, HealthStatusEnum, MountPoint, PortMap,
+    RestartPolicy as DockerRestartPolicy, RestartPolicyNameEnum,
 };
 use bollard::query_parameters::{
     InspectContainerOptionsBuilder, ListContainersOptionsBuilder, LogsOptionsBuilder,
@@ -28,8 +28,8 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use plugin_toolkit::containers::{
-    AdapterError, Container, ContainerMount, ContainerState, ExecOutput, ListFilter, LogTail,
-    RestartPolicy, RuntimeAdapter, RuntimeKind, local_hostname,
+    AdapterError, Container, ContainerMount, ContainerPort, ContainerState, ExecOutput, ListFilter,
+    LogTail, RestartPolicy, RuntimeAdapter, RuntimeKind, local_hostname,
 };
 
 /// Local docker adapter. Each operation resolves the active runtime host and
@@ -504,6 +504,15 @@ pub(crate) fn container_from_inspect(resp: bollard::models::ContainerInspectResp
         .filter_map(map_mount)
         .collect();
 
+    let ports = resp
+        .network_settings
+        .and_then(|n| n.ports)
+        .map(published_ports)
+        .unwrap_or_default()
+        .into_iter()
+        .map(ContainerPort::from)
+        .collect();
+
     let config = resp.config;
     let labels: Vec<(String, String)> = config
         .as_ref()
@@ -532,7 +541,7 @@ pub(crate) fn container_from_inspect(resp: bollard::models::ContainerInspectResp
         image,
         labels,
         mounts,
-        ports: Vec::new(), // C2 omits — `containers.list` is the §2.1 view, ports lift in inventory.
+        ports,
         started_at,
         finished_at,
         restart_count,
@@ -577,6 +586,65 @@ fn map_health(s: HealthStatusEnum) -> Health {
         HealthStatusEnum::NONE => Health::NotApplicable,
         HealthStatusEnum::EMPTY => Health::Unknown,
     }
+}
+
+/// A host publish as Docker reports it. `host_ip` is `None` for a wildcard
+/// bind (every interface).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct PublishedPort {
+    host_ip: Option<String>,
+    host_port: u16,
+    container_port: u16,
+    protocol: String,
+}
+
+/// The released `ContainerPort` has no host address yet, so the bind IP is
+/// dropped here; it maps across once orca#1306 ships `host_ip`.
+impl From<PublishedPort> for ContainerPort {
+    fn from(p: PublishedPort) -> Self {
+        ContainerPort {
+            host_port: p.host_port,
+            container_port: p.container_port,
+            protocol: p.protocol,
+        }
+    }
+}
+
+/// Flattens inspect's `NetworkSettings.Ports` (`"80/tcp" -> [{HostIp, HostPort}]`)
+/// into one row per host publish. Exposed-but-unpublished ports carry no
+/// bindings and drop out. Docker lists a wildcard publish once per address
+/// family (`0.0.0.0` and `::`); both collapse to a single wildcard row.
+fn published_ports(map: PortMap) -> Vec<PublishedPort> {
+    let mut out: Vec<PublishedPort> = map
+        .into_iter()
+        .filter_map(|(key, bindings)| {
+            let (port, proto) = key.split_once('/').unwrap_or((key.as_str(), "tcp"));
+            let container_port = port.parse::<u16>().ok()?;
+            let protocol = proto.to_string();
+            Some(
+                bindings
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(move |b| {
+                        let host_port = b.host_port?.parse::<u16>().ok()?;
+                        let host_ip = b
+                            .host_ip
+                            .filter(|ip| !matches!(ip.as_str(), "" | "0.0.0.0" | "::"));
+                        Some(PublishedPort {
+                            host_ip,
+                            host_port,
+                            container_port,
+                            protocol: protocol.clone(),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 fn map_mount(m: MountPoint) -> Option<ContainerMount> {
@@ -952,6 +1020,87 @@ mod tests {
             ]),
             ..Default::default()
         }
+    }
+
+    fn ports_from_json(network_settings: &str) -> Vec<PublishedPort> {
+        let resp: ContainerInspectResponse = plugin_toolkit::serde_json::from_str(&format!(
+            r#"{{"NetworkSettings":{network_settings}}}"#
+        ))
+        .expect("recorded inspect json parses");
+        published_ports(
+            resp.network_settings
+                .and_then(|n| n.ports)
+                .unwrap_or_default(),
+        )
+    }
+
+    fn published(ip: Option<&str>, host: u16, container: u16, proto: &str) -> PublishedPort {
+        PublishedPort {
+            host_ip: ip.map(str::to_string),
+            host_port: host,
+            container_port: container,
+            protocol: proto.to_string(),
+        }
+    }
+
+    #[test]
+    fn wildcard_publish_dedupes_ipv4_and_ipv6() {
+        let ports = ports_from_json(
+            r#"{"Ports":{"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"8080"},{"HostIp":"::","HostPort":"8080"}]}}"#,
+        );
+        assert_eq!(ports, vec![published(None, 8080, 8080, "tcp")]);
+    }
+
+    #[test]
+    fn empty_host_ip_is_wildcard() {
+        let ports = ports_from_json(r#"{"Ports":{"53/udp":[{"HostIp":"","HostPort":"5353"}]}}"#);
+        assert_eq!(ports, vec![published(None, 5353, 53, "udp")]);
+    }
+
+    #[test]
+    fn lan_bind_keeps_its_address() {
+        let ports = ports_from_json(
+            r#"{"Ports":{"32400/tcp":[{"HostIp":"192.168.1.20","HostPort":"32400"}]}}"#,
+        );
+        assert_eq!(
+            ports,
+            vec![published(Some("192.168.1.20"), 32400, 32400, "tcp")]
+        );
+    }
+
+    #[test]
+    fn loopback_bind_keeps_its_address() {
+        let ports = ports_from_json(
+            r#"{"Ports":{"5432/tcp":[{"HostIp":"127.0.0.1","HostPort":"15432"}]}}"#,
+        );
+        assert_eq!(
+            ports,
+            vec![published(Some("127.0.0.1"), 15432, 5432, "tcp")]
+        );
+    }
+
+    #[test]
+    fn unpublished_ports_drop_out() {
+        let ports = ports_from_json(r#"{"Ports":{"9000/tcp":null,"9001/tcp":[]}}"#);
+        assert!(ports.is_empty());
+    }
+
+    #[test]
+    fn inspect_carries_published_ports_onto_the_container() {
+        let mut resp = full_inspect_response();
+        resp.network_settings = plugin_toolkit::serde_json::from_str(
+            r#"{"Ports":{"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"8081"},{"HostIp":"::","HostPort":"8081"}]}}"#,
+        )
+        .expect("recorded network settings parse");
+        let c = container_from_inspect(resp);
+        assert_eq!(
+            c.ports,
+            vec![ContainerPort {
+                host_port: 8081,
+                container_port: 8080,
+                protocol: "tcp".to_string(),
+            }]
+        );
     }
 
     #[test]
