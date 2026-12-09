@@ -423,7 +423,7 @@ impl RuntimeAdapter for DockerAdapter {
             .await
             .map_err(|e| at(&host, map_bollard_err(e)))?
             .map(report)
-            .map_err(AdapterError::Refused)
+            .map_err(|d| declined(&host, d))
     }
 
     fn supports_dangling_image_prune(&self) -> bool {
@@ -436,6 +436,13 @@ impl RuntimeAdapter for DockerAdapter {
             .await
             .map(report)
             .map_err(|e| at(&host, map_bollard_err(e)))
+    }
+}
+
+fn declined(host: &str, d: crate::prune::Declined) -> AdapterError {
+    match d {
+        crate::prune::Declined::Refused(m) => AdapterError::Refused(format!("{host}: {m}")),
+        crate::prune::Declined::Malformed(m) => AdapterError::Malformed(format!("{host}: {m}")),
     }
 }
 
@@ -1515,21 +1522,24 @@ mod tests {
     }
 
     #[test]
-    fn dangling_image_prune_reports_deleted_ids_and_bytes() {
+    fn build_cache_prune_reports_deleted_caches_and_bytes() {
         use crate::test_engine::{FakeEngine, Route};
-        let e = FakeEngine::routed(vec![Route::new(
-            "POST",
-            "/images/prune",
-            200,
-            r#"{"ImagesDeleted":[{"Deleted":"sha256:dead"}],"SpaceReclaimed":42}"#,
-        )]);
+        let e = FakeEngine::routed(vec![
+            Route::new("GET", "/version", 200, r#"{"ApiVersion":"1.52"}"#),
+            Route::new(
+                "POST",
+                "/build/prune",
+                200,
+                r#"{"CachesDeleted":["x"],"SpaceReclaimed":42}"#,
+            ),
+        ]);
         let adapter = DockerAdapter::with_client(e.client());
-        let r = plugin_toolkit::reactor::block_on(adapter.prune_dangling_images(false)).unwrap();
+        let r = plugin_toolkit::reactor::block_on(adapter.prune_build_cache(1000, false)).unwrap();
         assert_eq!(
             r,
             PruneReport {
                 reclaimed_bytes: 42,
-                items: vec!["sha256:dead".into()],
+                items: vec!["x".into()],
             }
         );
     }
@@ -1545,6 +1555,8 @@ mod tests {
         )]);
         let adapter = DockerAdapter::with_client(e.client());
         let r = plugin_toolkit::reactor::block_on(adapter.prune_build_cache(1000, false));
-        assert!(matches!(r, Err(AdapterError::Refused(m)) if m.contains("1.48")));
+        assert!(
+            matches!(r, Err(AdapterError::Refused(m)) if m.starts_with("test: ") && m.contains("1.48"))
+        );
     }
 }
