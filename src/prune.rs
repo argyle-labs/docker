@@ -63,11 +63,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bollard::Docker;
-use bollard::models::{ContainerSummary, ImageSummary, LocalNodeState, Network, Volume};
+use bollard::models::{
+    BuildCache, BuildPruneResponse, ContainerSummary, ImageSummary, LocalNodeState, Network, Volume,
+};
 use bollard::query_parameters::{
-    DataUsageOptions, ListContainersOptionsBuilder, ListImagesOptionsBuilder,
-    ListNetworksOptionsBuilder, ListVolumesOptionsBuilder, PruneBuildOptionsBuilder,
-    RemoveImageOptionsBuilder, RemoveVolumeOptionsBuilder,
+    DataUsageOptions, DataUsageOptionsBuilder, ListContainersOptionsBuilder,
+    ListImagesOptionsBuilder, ListNetworksOptionsBuilder, ListVolumesOptionsBuilder,
+    PruneBuildOptionsBuilder, PruneImagesOptionsBuilder, RemoveImageOptionsBuilder,
+    RemoveVolumeOptionsBuilder,
 };
 use plugin_toolkit::contract::plan::{ExecutionPlan, PlannedChange};
 use plugin_toolkit::prelude::*;
@@ -996,20 +999,20 @@ async fn remove_image(
     }
 }
 
-async fn prune_build_cache(
+/// `Err` inner: the engine API predates reserved-space, which would make the
+/// prune drop the whole build cache.
+async fn prune_build(
     docker: &Docker,
     keep: i64,
-) -> std::result::Result<Removal, bollard::errors::Error> {
+) -> std::result::Result<std::result::Result<BuildPruneResponse, String>, bollard::errors::Error> {
     let api = call(|| docker.version())
         .await?
         .api_version
         .unwrap_or_default();
     if !api_at_least(&api, MIN_RESERVED_SPACE_API) {
-        return Err(bollard::errors::Error::IOError {
-            err: std::io::Error::other(format!(
-                "engine API {api} predates 1.48 and ignores reserved-space; refusing to prune the whole build cache"
-            )),
-        });
+        return Ok(Err(format!(
+            "engine API {api} predates 1.48 and ignores reserved-space; refusing to prune the whole build cache"
+        )));
     }
     let docker = docker.clone().with_timeout(PRUNE_BUILD_TIMEOUT);
     let r = plugin_toolkit::time::timeout(
@@ -1023,7 +1026,118 @@ async fn prune_build_cache(
     )
     .await
     .unwrap_or(Err(bollard::errors::Error::RequestTimeoutError))?;
-    Ok(Removal::Removed(r.space_reclaimed.unwrap_or(0)))
+    Ok(Ok(r))
+}
+
+async fn prune_build_cache(
+    docker: &Docker,
+    keep: i64,
+) -> std::result::Result<Removal, bollard::errors::Error> {
+    match prune_build(docker, keep).await? {
+        Ok(r) => Ok(Removal::Removed(r.space_reclaimed.unwrap_or(0))),
+        Err(refusal) => Err(bollard::errors::Error::IOError {
+            err: std::io::Error::other(refusal),
+        }),
+    }
+}
+
+/// What a runtime-seam prune reclaimed (or would, on a dry run) and the ids
+/// it removed (or would).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reclaimed {
+    pub bytes: i64,
+    pub ids: Vec<String>,
+}
+
+/// Unused, unshared build cache records, least recently used first, until the
+/// cache totals at most `keep` bytes: what the engine's reserved-space prune
+/// drops.
+pub fn build_cache_plan(records: &[BuildCache], keep: i64) -> Reclaimed {
+    let mut total: i64 = records.iter().filter_map(|r| r.size).sum();
+    let mut eligible: Vec<&BuildCache> = records
+        .iter()
+        .filter(|r| r.in_use != Some(true) && r.shared != Some(true))
+        .collect();
+    eligible.sort_by_key(|r| epoch(r.last_used_at.as_deref()).unwrap_or(0));
+    let mut out = Reclaimed::default();
+    for r in eligible {
+        if total <= keep {
+            break;
+        }
+        let size = r.size.unwrap_or(0);
+        total -= size;
+        out.bytes += size;
+        out.ids.extend(r.id.clone());
+    }
+    out
+}
+
+/// Shrink the build cache to `keep` bytes. `Ok(Err(_))` is the engine refusal
+/// from [`prune_build`].
+pub async fn build_cache(
+    docker: &Docker,
+    keep: i64,
+    dry_run: bool,
+) -> std::result::Result<std::result::Result<Reclaimed, String>, bollard::errors::Error> {
+    if dry_run {
+        let usage = call(|| docker.df(Some(DataUsageOptionsBuilder::new().verbose(true).build())))
+            .await?
+            .build_cache_usage;
+        let records: Vec<BuildCache> = usage
+            .and_then(|u| u.items)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| plugin_toolkit::serde_json::from_value(v).ok())
+            .collect();
+        return Ok(Ok(build_cache_plan(&records, keep)));
+    }
+    Ok(prune_build(docker, keep).await?.map(|r| Reclaimed {
+        bytes: r.space_reclaimed.unwrap_or(0),
+        ids: r.caches_deleted.unwrap_or_default(),
+    }))
+}
+
+/// Remove dangling images (`docker image prune`, never `-a`): the engine skips
+/// any image a container uses.
+pub async fn dangling(
+    docker: &Docker,
+    dry_run: bool,
+) -> std::result::Result<Reclaimed, bollard::errors::Error> {
+    let filters = dangling_filter();
+    if dry_run {
+        let images = call(|| {
+            docker.list_images(Some(
+                ListImagesOptionsBuilder::new()
+                    .filters(&filters)
+                    .shared_size(true)
+                    .build(),
+            ))
+        })
+        .await?;
+        return Ok(Reclaimed {
+            bytes: images.iter().map(unique_bytes).sum(),
+            ids: images.into_iter().map(|i| i.id).collect(),
+        });
+    }
+    let r = attempt(
+        || {
+            docker.prune_images(Some(
+                PruneImagesOptionsBuilder::new().filters(&filters).build(),
+            ))
+        },
+        true,
+    )
+    .await
+    .1?;
+    Ok(Reclaimed {
+        bytes: r.space_reclaimed.unwrap_or(0),
+        ids: r
+            .images_deleted
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|d| d.deleted)
+            .collect(),
+    })
 }
 
 // Removal is by id without force, so the engine refuses anything in use. A
@@ -3431,5 +3545,128 @@ mod tests {
                 "level=warning msg=\"The \\\"DATA_NAME\\\" variable is not set. Defaulting to a blank string.\""
             )
         ));
+    }
+
+    fn record(id: &str, size: i64, in_use: bool, shared: bool, last_used: i64) -> BuildCache {
+        BuildCache {
+            id: Some(id.into()),
+            size: Some(size),
+            in_use: Some(in_use),
+            shared: Some(shared),
+            last_used_at: Some(rfc3339(last_used)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn build_cache_plan_drops_unused_unshared_records_oldest_first_down_to_keep() {
+        let records = [
+            record("new", 400, false, false, 3_000),
+            record("busy", 500, true, false, 1_000),
+            record("old", 300, false, false, 1_000),
+            record("shared", 200, false, true, 500),
+            record("mid", 100, false, false, 2_000),
+        ];
+        let plan = build_cache_plan(&records, 1_000);
+        assert_eq!(plan.ids, vec!["old", "mid", "new"]);
+        assert_eq!(plan.bytes, 800);
+    }
+
+    #[test]
+    fn build_cache_plan_is_empty_when_already_under_keep() {
+        let records = [record("a", 100, false, false, 1)];
+        assert_eq!(build_cache_plan(&records, 100), Reclaimed::default());
+    }
+
+    #[test]
+    fn build_cache_dry_run_lists_records_and_prunes_nothing() {
+        let items = format!(
+            r#"{{"BuildCacheUsage":{{"Items":[{{"ID":"a","Size":700,"InUse":false,"Shared":false,"LastUsedAt":"{}"}},{{"ID":"b","Size":500,"InUse":false,"Shared":false,"LastUsedAt":"{}"}}]}}}}"#,
+            rfc3339(2_000),
+            rfc3339(1_000)
+        );
+        let e = FakeEngine::routed(vec![Route::new("GET", "/system/df", 200, items)]);
+        let r = plugin_toolkit::reactor::block_on(build_cache(&e.client(), 600, true))
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.ids, vec!["b", "a"]);
+        assert_eq!(r.bytes, 1_200);
+        let t = e.targets("GET");
+        assert!(t[0].contains("verbose=true"), "{t:?}");
+        assert!(e.paths("POST").is_empty());
+    }
+
+    #[test]
+    fn build_cache_execute_reports_deleted_caches_and_reclaimed_bytes() {
+        let e = FakeEngine::routed(vec![
+            Route::new("GET", "/version", 200, r#"{"ApiVersion":"1.52"}"#),
+            Route::new(
+                "POST",
+                "/build/prune",
+                200,
+                r#"{"CachesDeleted":["x","y"],"SpaceReclaimed":3500}"#,
+            ),
+        ]);
+        let r = plugin_toolkit::reactor::block_on(build_cache(&e.client(), 1000, false))
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.ids, vec!["x", "y"]);
+        assert_eq!(r.bytes, 3500);
+        let t = e.targets("POST");
+        assert!(t[0].contains("reserved-space=1000"), "{t:?}");
+    }
+
+    #[test]
+    fn build_cache_execute_is_refused_on_an_engine_that_ignores_reserved_space() {
+        let e = FakeEngine::routed(vec![
+            Route::new("GET", "/version", 200, r#"{"ApiVersion":"1.47"}"#),
+            Route::new("POST", "/build/prune", 200, r#"{"SpaceReclaimed":1}"#),
+        ]);
+        let r = plugin_toolkit::reactor::block_on(build_cache(&e.client(), 1000, false)).unwrap();
+        assert!(r.unwrap_err().contains("1.48"));
+        assert!(e.paths("POST").is_empty());
+    }
+
+    #[test]
+    fn dangling_dry_run_lists_dangling_images_and_prunes_nothing() {
+        let images = format!(
+            "[{},{}]",
+            image("sha256:dead", &[], &[]),
+            image("sha256:old", &["<none>:<none>"], &["app@sha256:abc"])
+        );
+        let e = FakeEngine::routed(vec![Route::new("GET", "/images/json", 200, images)]);
+        let r = plugin_toolkit::reactor::block_on(dangling(&e.client(), true)).unwrap();
+        assert_eq!(r.ids, vec!["sha256:dead", "sha256:old"]);
+        assert_eq!(r.bytes, 200);
+        let t = e.targets("GET");
+        assert!(t[0].contains(r#""dangling":["true"]"#), "{t:?}");
+        assert!(e.paths("POST").is_empty());
+    }
+
+    #[test]
+    fn dangling_execute_prunes_only_dangling_images() {
+        let e = FakeEngine::routed(vec![Route::new(
+            "POST",
+            "/images/prune",
+            200,
+            r#"{"ImagesDeleted":[{"Untagged":"x"},{"Deleted":"sha256:dead"}],"SpaceReclaimed":100}"#,
+        )]);
+        let r = plugin_toolkit::reactor::block_on(dangling(&e.client(), false)).unwrap();
+        assert_eq!(r.ids, vec!["sha256:dead"]);
+        assert_eq!(r.bytes, 100);
+        let t = e.targets("POST");
+        assert!(t[0].contains(r#""dangling":["true"]"#), "{t:?}");
+    }
+
+    #[test]
+    fn dangling_execute_never_retries_a_failed_prune_as_a_read() {
+        let e = FakeEngine::routed(vec![Route::new(
+            "POST",
+            "/images/prune",
+            409,
+            r#"{"message":"a prune operation is already running"}"#,
+        )]);
+        assert!(plugin_toolkit::reactor::block_on(dangling(&e.client(), false)).is_err());
+        assert_eq!(e.paths("POST").len(), 1);
     }
 }

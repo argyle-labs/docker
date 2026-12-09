@@ -29,7 +29,7 @@ use std::sync::{Mutex, OnceLock};
 
 use plugin_toolkit::containers::{
     AdapterError, Container, ContainerMount, ContainerPort, ContainerState, ExecOutput, ListFilter,
-    LogTail, RestartPolicy, RuntimeAdapter, RuntimeKind, local_hostname,
+    LogTail, PruneReport, RestartPolicy, RuntimeAdapter, RuntimeKind, local_hostname,
 };
 
 /// Local docker adapter. Each operation resolves the active runtime host and
@@ -406,6 +406,43 @@ impl RuntimeAdapter for DockerAdapter {
             stdout,
             stderr,
         })
+    }
+
+    fn supports_build_cache_prune(&self) -> bool {
+        true
+    }
+
+    async fn prune_build_cache(
+        &self,
+        keep_bytes: u64,
+        dry_run: bool,
+    ) -> Result<PruneReport, AdapterError> {
+        let (client, host) = self.engine()?;
+        let keep = i64::try_from(keep_bytes).unwrap_or(i64::MAX);
+        crate::prune::build_cache(&client, keep, dry_run)
+            .await
+            .map_err(|e| at(&host, map_bollard_err(e)))?
+            .map(report)
+            .map_err(AdapterError::Refused)
+    }
+
+    fn supports_dangling_image_prune(&self) -> bool {
+        true
+    }
+
+    async fn prune_dangling_images(&self, dry_run: bool) -> Result<PruneReport, AdapterError> {
+        let (client, host) = self.engine()?;
+        crate::prune::dangling(&client, dry_run)
+            .await
+            .map(report)
+            .map_err(|e| at(&host, map_bollard_err(e)))
+    }
+}
+
+fn report(r: crate::prune::Reclaimed) -> PruneReport {
+    PruneReport {
+        reclaimed_bytes: u64::try_from(r.bytes).unwrap_or(0),
+        items: r.ids,
     }
 }
 
@@ -1468,5 +1505,46 @@ mod tests {
                 "{op:?}: {result:?}"
             );
         }
+    }
+
+    #[test]
+    fn adapter_reports_both_prunes_as_supported() {
+        let adapter = DockerAdapter::new();
+        assert!(adapter.supports_build_cache_prune());
+        assert!(adapter.supports_dangling_image_prune());
+    }
+
+    #[test]
+    fn dangling_image_prune_reports_deleted_ids_and_bytes() {
+        use crate::test_engine::{FakeEngine, Route};
+        let e = FakeEngine::routed(vec![Route::new(
+            "POST",
+            "/images/prune",
+            200,
+            r#"{"ImagesDeleted":[{"Deleted":"sha256:dead"}],"SpaceReclaimed":42}"#,
+        )]);
+        let adapter = DockerAdapter::with_client(e.client());
+        let r = plugin_toolkit::reactor::block_on(adapter.prune_dangling_images(false)).unwrap();
+        assert_eq!(
+            r,
+            PruneReport {
+                reclaimed_bytes: 42,
+                items: vec!["sha256:dead".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn build_cache_prune_on_an_old_engine_is_refused() {
+        use crate::test_engine::{FakeEngine, Route};
+        let e = FakeEngine::routed(vec![Route::new(
+            "GET",
+            "/version",
+            200,
+            r#"{"ApiVersion":"1.47"}"#,
+        )]);
+        let adapter = DockerAdapter::with_client(e.client());
+        let r = plugin_toolkit::reactor::block_on(adapter.prune_build_cache(1000, false));
+        assert!(matches!(r, Err(AdapterError::Refused(m)) if m.contains("1.48")));
     }
 }
