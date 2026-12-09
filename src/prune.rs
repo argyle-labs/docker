@@ -1119,11 +1119,14 @@ pub async fn build_cache(
     Ok(Ok(build_cache_plan(&records, keep)))
 }
 
-/// The images every stack references, or `None` when any stack cannot be read.
-async fn stack_image_refs(docker: &Docker) -> Option<HashSet<String>> {
-    let configs = with_swarm(docker, stack_configs(docker).await.ok()?)
-        .await
-        .ok()?;
+/// The images every stack and swarm service references, or `None` when any
+/// of them cannot be read.
+pub async fn stack_image_refs(docker: &Docker) -> Option<HashSet<String>> {
+    image_refs(docker, stack_configs(docker).await).await
+}
+
+async fn image_refs(docker: &Docker, configs: Result<StackConfigs>) -> Option<HashSet<String>> {
+    let configs = with_swarm(docker, configs.ok()?).await.ok()?;
     configs
         .protection
         .withheld
@@ -1159,16 +1162,9 @@ async fn dangling_candidates(
 }
 
 /// Remove dangling images one by one without force, so the engine still
-/// refuses any a container started using since the listing.
+/// refuses any a container started using since the listing. `refs` is
+/// [`stack_image_refs`].
 pub async fn dangling(
-    docker: &Docker,
-    dry_run: bool,
-) -> std::result::Result<Reclaimed, bollard::errors::Error> {
-    let refs = stack_image_refs(docker).await;
-    dangling_with(docker, refs.as_ref(), dry_run).await
-}
-
-async fn dangling_with(
     docker: &Docker,
     refs: Option<&HashSet<String>>,
     dry_run: bool,
@@ -3738,7 +3734,7 @@ mod tests {
     #[test]
     fn dangling_dry_run_skips_digest_pinned_and_container_used_images() {
         let e = dangling_engine(vec![]);
-        let r = plugin_toolkit::reactor::block_on(dangling_with(&e.client(), None, true)).unwrap();
+        let r = plugin_toolkit::reactor::block_on(dangling(&e.client(), None, true)).unwrap();
         assert_eq!(r.ids, vec!["sha256:dead"]);
         assert_eq!(r.bytes, 100);
         let t = e.targets("GET");
@@ -3750,7 +3746,7 @@ mod tests {
     #[test]
     fn dangling_execute_never_deletes_a_digest_pinned_image() {
         let e = dangling_engine(vec![]);
-        let r = plugin_toolkit::reactor::block_on(dangling_with(&e.client(), None, false)).unwrap();
+        let r = plugin_toolkit::reactor::block_on(dangling(&e.client(), None, false)).unwrap();
         assert_eq!(r.ids, vec!["sha256:dead"]);
         assert_eq!(e.paths("DELETE"), vec!["/images/sha256:dead"]);
         let t = e.targets("DELETE");
@@ -3761,8 +3757,8 @@ mod tests {
     fn dangling_digest_pinned_image_no_stack_references_is_a_candidate() {
         let e = dangling_engine(vec![]);
         let refs = HashSet::from(["other@sha256:def".to_string()]);
-        let r = plugin_toolkit::reactor::block_on(dangling_with(&e.client(), Some(&refs), true))
-            .unwrap();
+        let r =
+            plugin_toolkit::reactor::block_on(dangling(&e.client(), Some(&refs), true)).unwrap();
         assert_eq!(r.ids, vec!["sha256:dead", "sha256:pinned"]);
     }
 
@@ -3774,7 +3770,77 @@ mod tests {
             409,
             r#"{"message":"conflict: image is being used"}"#,
         )]);
-        let r = plugin_toolkit::reactor::block_on(dangling_with(&e.client(), None, false)).unwrap();
+        let r = plugin_toolkit::reactor::block_on(dangling(&e.client(), None, false)).unwrap();
         assert_eq!(r, Reclaimed::default());
+    }
+
+    const STACK: &str = r#"{"name":"web","services":{"web":{"image":"app@sha256:abc"}}}"#;
+
+    fn refs_with(e: &FakeEngine, configs: Result<StackConfigs>) -> Option<HashSet<String>> {
+        plugin_toolkit::reactor::block_on(image_refs(&e.client(), configs))
+    }
+
+    fn read_stack() -> StackConfigs {
+        let mut c = StackConfigs::default();
+        c.absorb(STACK);
+        c
+    }
+
+    #[test]
+    fn image_refs_are_what_readable_stacks_reference() {
+        let e = FakeEngine::routed(vec![Route::new("GET", "/info", 200, INFO)]);
+        let refs = refs_with(&e, Ok(read_stack())).unwrap();
+        assert!(refs.contains("app@sha256:abc"), "{refs:?}");
+    }
+
+    #[test]
+    fn one_unreadable_stack_withholds_every_image_ref() {
+        let e = FakeEngine::routed(vec![Route::new("GET", "/info", 200, INFO)]);
+        let mut c = read_stack();
+        c.withhold_all("stack broken: unreadable compose".into());
+        assert_eq!(refs_with(&e, Ok(c)), None);
+    }
+
+    #[test]
+    fn unlisted_stacks_withhold_every_image_ref() {
+        let e = FakeEngine::routed(vec![Route::new("GET", "/info", 200, INFO)]);
+        assert_eq!(refs_with(&e, Err(anyhow!("no stacks root"))), None);
+    }
+
+    #[test]
+    fn image_refs_include_swarm_service_images() {
+        let e = FakeEngine::routed(vec![
+            Route::new(
+                "GET",
+                "/info",
+                200,
+                r#"{"Driver":"overlay2","DriverStatus":[],"Swarm":{"LocalNodeState":"active"}}"#,
+            ),
+            Route::new(
+                "GET",
+                "/services",
+                200,
+                r#"[{"ID":"s1","Spec":{"TaskTemplate":{"ContainerSpec":{"Image":"svc@sha256:def"}}}}]"#,
+            ),
+        ]);
+        let refs = refs_with(&e, Ok(read_stack())).unwrap();
+        assert!(
+            refs.contains("svc@sha256:def") && refs.contains("app@sha256:abc"),
+            "{refs:?}"
+        );
+    }
+
+    #[test]
+    fn unlistable_swarm_services_withhold_every_image_ref() {
+        let e = FakeEngine::routed(vec![
+            Route::new(
+                "GET",
+                "/info",
+                200,
+                r#"{"Driver":"overlay2","DriverStatus":[],"Swarm":{"LocalNodeState":"active"}}"#,
+            ),
+            Route::new("GET", "/services", 403, r#"{"message":"not a manager"}"#),
+        ]);
+        assert_eq!(refs_with(&e, Ok(read_stack())), None);
     }
 }

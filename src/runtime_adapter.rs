@@ -432,11 +432,21 @@ impl RuntimeAdapter for DockerAdapter {
 
     async fn prune_dangling_images(&self, dry_run: bool) -> Result<PruneReport, AdapterError> {
         let (client, host) = self.engine()?;
-        crate::prune::dangling(&client, dry_run)
-            .await
-            .map(report)
-            .map_err(|e| at(&host, map_bollard_err(e)))
+        let refs = crate::prune::stack_image_refs(&client).await;
+        prune_dangling(&client, &host, refs.as_ref(), dry_run).await
     }
+}
+
+async fn prune_dangling(
+    client: &Docker,
+    host: &str,
+    refs: Option<&std::collections::HashSet<String>>,
+    dry_run: bool,
+) -> Result<PruneReport, AdapterError> {
+    crate::prune::dangling(client, refs, dry_run)
+        .await
+        .map(report)
+        .map_err(|e| at(host, map_bollard_err(e)))
 }
 
 fn declined(host: &str, d: crate::prune::Declined) -> AdapterError {
@@ -1557,6 +1567,67 @@ mod tests {
         let r = plugin_toolkit::reactor::block_on(adapter.prune_build_cache(1000, false));
         assert!(
             matches!(r, Err(AdapterError::Refused(m)) if m.starts_with("test: ") && m.contains("1.48"))
+        );
+    }
+
+    fn dangling_engine(remove_status: u16) -> crate::test_engine::FakeEngine {
+        use crate::test_engine::{FakeEngine, Route};
+        FakeEngine::routed(vec![
+            Route::new(
+                "GET",
+                "/images/json",
+                200,
+                r#"[{"Id":"sha256:dead","ParentId":"","RepoTags":[],"RepoDigests":[],"Created":0,"Size":100,"SharedSize":-1,"Labels":{},"Containers":-1},{"Id":"sha256:pinned","ParentId":"","RepoTags":["<none>:<none>"],"RepoDigests":["app@sha256:abc"],"Created":0,"Size":50,"SharedSize":-1,"Labels":{},"Containers":-1}]"#,
+            ),
+            Route::new("GET", "/containers/json", 200, "[]"),
+            Route::new(
+                "DELETE",
+                "/images/sha256:dead",
+                remove_status,
+                if remove_status == 200 {
+                    "[]"
+                } else {
+                    r#"{"message":"boom"}"#
+                },
+            ),
+            Route::new("DELETE", "/images/sha256:pinned", 200, "[]"),
+        ])
+    }
+
+    #[test]
+    fn dangling_image_prune_with_unknown_refs_keeps_digest_pinned_images() {
+        let e = dangling_engine(200);
+        let r = plugin_toolkit::reactor::block_on(prune_dangling(&e.client(), "h", None, false))
+            .unwrap();
+        assert_eq!(
+            r,
+            PruneReport {
+                reclaimed_bytes: 100,
+                items: vec!["sha256:dead".into()],
+            }
+        );
+        assert_eq!(e.paths("DELETE"), vec!["/images/sha256:dead"]);
+    }
+
+    #[test]
+    fn dangling_image_prune_takes_a_pinned_image_no_stack_references() {
+        let e = dangling_engine(200);
+        let refs = std::collections::HashSet::from(["other@sha256:def".to_string()]);
+        let r =
+            plugin_toolkit::reactor::block_on(prune_dangling(&e.client(), "h", Some(&refs), true))
+                .unwrap();
+        assert_eq!(r.items, vec!["sha256:dead", "sha256:pinned"]);
+        assert_eq!(r.reclaimed_bytes, 150);
+        assert!(e.paths("DELETE").is_empty());
+    }
+
+    #[test]
+    fn dangling_image_prune_maps_an_engine_failure() {
+        let e = dangling_engine(500);
+        let r = plugin_toolkit::reactor::block_on(prune_dangling(&e.client(), "h", None, false));
+        assert!(
+            matches!(&r, Err(AdapterError::Transport(m)) if m.contains("500")),
+            "{r:?}"
         );
     }
 }
