@@ -12,8 +12,6 @@
 //!   surface.
 //! - `subprocess_env` ([`DockerEnv`]) — exposes `DOCKER_HOST` for the active
 //!   runtime to every subprocess orca spawns (MCP servers).
-//! - `diagnostics` ([`DockerDiagnostics`]) — the data-root disk and buildx
-//!   builder checks of [`crate::buildkit_guard`], report-only.
 
 use std::sync::OnceLock;
 
@@ -76,9 +74,6 @@ impl EnvProvider for DockerEnv {
     }
 }
 
-/// `diagnostics` facet: [`crate::buildkit_guard`] detection with its default
-/// limits. Cleanup runs only through the admin-gated `docker.buildkit_guard`:
-/// a facet repair carries no caller to check.
 pub struct DockerDiagnostics;
 
 impl DiagnosticsProvider for DockerDiagnostics {
