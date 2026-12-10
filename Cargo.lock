@@ -1010,9 +1010,9 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "orca-acquisition"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "b3e0168c1ff67f7cba1efb2cdcbfa4c1827f62733606c1d799621adcb09c3bec"
+checksum = "58f9651c13ebf13cf313b9f32258bc394cdde3ca48d2a825bf0e148b1a34233f"
 dependencies = [
  "orca-contract",
  "schemars",
@@ -1023,9 +1023,9 @@ dependencies = [
 
 [[package]]
 name = "orca-container-runtime"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "bda2d509e99b306239fe69c97b197683b729ac57fae4442e717704dc11dbaaa3"
+checksum = "a5e9322deaef271b9c41cd3afdc4d7d621802f80c89ed485edc949c2f8e151e6"
 dependencies = [
  "orca-contract",
  "orca-derive",
@@ -1037,9 +1037,9 @@ dependencies = [
 
 [[package]]
 name = "orca-contract"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "dbd77430190c5295b92bed3bbba0e365129e8fa9ce18af855cc5039832f4fe61"
+checksum = "fbdc5391f9ed26f9c8fd6ba2871641501d38ae417e72d51f99c6c1d462501a92"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1055,9 +1055,9 @@ dependencies = [
 
 [[package]]
 name = "orca-deploy-target"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "1a271faa5a7c66ffab774d2aa81ef7ad16144cb1bd99852a9a60cff051ee9969"
+checksum = "940f565e663ba9b9b12783782954cd4a160488a89cc15aa192eea2f43fdfaecd"
 dependencies = [
  "async-trait",
  "orca-plugin-abi",
@@ -1071,9 +1071,9 @@ dependencies = [
 
 [[package]]
 name = "orca-derive"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "e7c6499c3164d680a2e3e7efd0167355238e12167d67a2f4cf8e23f0b507100e"
+checksum = "d1791a6c01ad5adde7d19003b694c74e35e8bfb422956bc8a7626d2e1bc26c88"
 dependencies = [
  "orca-verb-shape",
  "proc-macro2",
@@ -1083,9 +1083,9 @@ dependencies = [
 
 [[package]]
 name = "orca-dispatch"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "d6db8c83ec5f0e476c80a4f411a50dbe45aa2d4a01d2e8f448f7fe1940319c97"
+checksum = "80b85fbcc45963de7f324d45c3fc14dad4b7c4ab27571f8fd560ed6f70013841"
 dependencies = [
  "anyhow",
  "clap",
@@ -1104,9 +1104,9 @@ dependencies = [
 
 [[package]]
 name = "orca-macro-runtime"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "2b98f14c6bc91aa5b8f2e83d0ca237da19a4a714e38b2ff6db8f3150c0d76340"
+checksum = "f046f77a3d05f777c918fba3d7543f0d1be3ad943b32cb531ffdb764ff2183f2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1124,9 +1124,9 @@ dependencies = [
 
 [[package]]
 name = "orca-media"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "2760b7d65be40a69f1f2d71aff5591cfe6ea406612c410f17f97eaeb4bf531d8"
+checksum = "252eff7d871ce417eb7143bf3e7a2e0291dbc0cbef105612f375a4dd9926a63b"
 dependencies = [
  "orca-derive",
  "orca-utils",
@@ -1139,9 +1139,9 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-abi"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "47c36788ffa8fca5e40be32744f4e94d494fb2d56cf522aaa113d9b995ad8ab8"
+checksum = "c73251bdc7bd23c0916036ee044ad5d454b14c06ef12c11680f164b39e9e3585"
 dependencies = [
  "schemars",
  "serde",
@@ -1149,9 +1149,9 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-proto"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "293be08a3f2a4f35b1a8c2c216b96527247f9c48feea55f4c151884c92376274"
+checksum = "87d5f2bafd5ce00330dcdc09852f87ac0d735dd62036d0d88cb88ff13858e27e"
 dependencies = [
  "serde",
  "serde_json",
@@ -1160,9 +1160,9 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-toolkit"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "95e67f0228b08d8399a823eb3330fccd1217df1d9c82041eff17a9b58c7faf57"
+checksum = "79dcfe56a087ac71e60b2cd8e011c6623c9de051675ad5e09ca67614de449eeb"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1195,9 +1195,9 @@ dependencies = [
 
 [[package]]
 name = "orca-service"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "e926062e07a9e1cdc061f443899f680dc853116fba4d9405ed4c6284873fd2a9"
+checksum = "65a9ac571e609ded50e228955960c0c641d14e6ede6e96e6ee23baa8d8fbdd29"
 dependencies = [
  "orca-contract",
  "orca-deploy-target",
@@ -1211,9 +1211,9 @@ dependencies = [
 
 [[package]]
 name = "orca-storage"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "ceae2dd681be0c74b567dfce897ebc131ddefc0ed4d0d2735a288624f38c0b34"
+checksum = "7b5b0bd16d21354f82cf943d990f7831157c32e4cc84e8fccb968ea5901841d1"
 dependencies = [
  "orca-derive",
  "orca-utils",
@@ -1225,9 +1225,9 @@ dependencies = [
 
 [[package]]
 name = "orca-utils"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "84b28288a339a4e48432c769f460f692fa1d90a37e453a53b7b6ae047b5aee84"
+checksum = "568e3c22a3c05b572961db9b8b84cbcd55b1286497aeb25a6630e4c4bcaf78c1"
 dependencies = [
  "anyhow",
  "base64",
@@ -1252,9 +1252,9 @@ dependencies = [
 
 [[package]]
 name = "orca-verb-shape"
-version = "0.2.6-rc.2"
+version = "0.2.8-rc.2"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "b9fd3a1540d59366e8bb83ccb30f0debeab9cfa1e9ef9d01553c36c3beade79d"
+checksum = "2679118c5ca2b9ea01a9bd8ea0f3abe04ced60b90a4444e2fbb649bead995494"
 
 [[package]]
 name = "parking_lot"
