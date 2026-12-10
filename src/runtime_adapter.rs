@@ -46,8 +46,7 @@ impl DockerAdapter {
         Self { fixed: None }
     }
 
-    #[cfg(test)]
-    fn with_client(client: Docker) -> Self {
+    pub(crate) fn with_client(client: Docker) -> Self {
         Self {
             fixed: Some(client),
         }
