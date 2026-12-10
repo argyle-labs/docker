@@ -1,15 +1,3 @@
-//! `docker.buildkit_guard`: leaked buildx builders and oversized BuildKit
-//! caches, and the data root's disk use.
-//!
-//! "Anonymous" is a naming convention, not a buildx property: a builder named
-//! `builder-<uuid>` (what `docker/setup-buildx-action` and an unnamed
-//! `buildx create` produce). Any other name is a named builder and is never
-//! removed, only pruned.
-//!
-//! Disk pressure only reports; it never changes what cleanup does.
-//!
-//! Cache size is `du` inside the builder: the engine's verbose disk usage
-//! also sizes every image and takes over a minute on a busy host.
 #![allow(clippy::disallowed_types)]
 
 use std::collections::HashMap;
@@ -44,7 +32,6 @@ const MAX_CACHE_CAP_GB: u64 = 1 << 20;
 const GB: i64 = 1 << 30;
 const MB: i64 = 1 << 20;
 
-/// Under orca's 35 s plugin call timeout, scan and apply together.
 const BUDGET: Duration = Duration::from_secs(25);
 const STOP_GRACE_SECS: i32 = 5;
 const STOP_MARGIN: Duration = Duration::from_secs(3);
@@ -52,7 +39,6 @@ const STOP_NEEDS: Duration =
     Duration::from_secs(STOP_GRACE_SECS as u64).saturating_add(STOP_MARGIN);
 const MIN_PRUNE_TIME: Duration = Duration::from_secs(3);
 const POLICY_LIMIT: Duration = Duration::from_secs(5);
-/// Exit codes of a command the shell cannot find or run.
 const NOT_FOUND: [i64; 2] = [126, 127];
 
 pub fn is_builder(name: &str) -> bool {
@@ -91,8 +77,6 @@ fn basename(token: &str) -> &str {
     token.rsplit('/').next().unwrap_or_default()
 }
 
-/// Whether a `docker top` command line is the builder's init, entrypoint or
-/// `buildkitd` itself.
 pub fn is_builder_daemon(cmd: &str) -> bool {
     let mut tokens = cmd.split_whitespace().map(basename);
     match tokens.next() {
@@ -102,12 +86,10 @@ pub fn is_builder_daemon(cmd: &str) -> bool {
     }
 }
 
-/// Newest change in a builder's BuildKit state, as read inside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activity {
     At(i64),
     Unknown,
-    /// The image lacks `timeout` or `find`, so activity can never be read.
     ProbeUnavailable,
 }
 
@@ -128,12 +110,10 @@ impl Activity {
     }
 }
 
-/// Unknown BuildKit activity is busy.
 pub fn is_busy(processes: &[String], activity: Activity) -> bool {
     processes.iter().any(|p| !is_builder_daemon(p)) || activity.at().is_none()
 }
 
-/// Why an anonymous builder must be kept, checked right before its stop.
 pub fn keep_reason(
     b: &Builder,
     now: i64,
@@ -242,7 +222,6 @@ impl Action {
         }
     }
 
-    /// The least time left in which this action may start and still finish.
     fn needs(&self) -> Duration {
         match self {
             Self::RemoveBuilder { .. } => STOP_NEEDS,
@@ -255,7 +234,6 @@ pub fn fits(action: &Action, remaining: Duration) -> bool {
     remaining >= action.needs()
 }
 
-/// `mounts` maps each volume to every container that mounts it.
 pub fn plan(
     builders: &[Builder],
     mounts: &HashMap<String, Vec<String>>,
@@ -378,8 +356,6 @@ pub fn plan_findings(actions: &[Action], limits: &Limits) -> Vec<Finding> {
         .collect()
 }
 
-/// Paused builders are never acted on: an operator may have paused them. A
-/// builder whose activity probe cannot run is never cleaned, so it is said.
 pub fn builder_findings(builders: &[Builder]) -> Vec<Finding> {
     builders
         .iter()
@@ -412,8 +388,6 @@ pub fn policy_acts(policy: &str) -> bool {
     matches!(policy, "auto_fix" | "auto_fix_notify")
 }
 
-// ── engine reads ─────────────────────────────────────────────────────────────
-
 fn engine_err(what: &str, e: bollard::errors::Error) -> plugin_toolkit::anyhow::Error {
     anyhow!("{TOOL}: {what}: {e}")
 }
@@ -432,7 +406,6 @@ fn now() -> Result<i64> {
         .as_secs() as i64)
 }
 
-/// `fut`'s output, or `None` once `deadline` passes.
 async fn by<F: Future>(deadline: Instant, fut: F) -> Option<F::Output> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
@@ -471,9 +444,6 @@ async fn state_bytes(docker: &Docker, id: &str, deadline: Instant) -> Option<i64
     kib.checked_mul(1024)
 }
 
-/// Newest modification time in the BuildKit state (metadata, history and
-/// content stores), which every pull, solve, export and push writes. `find`
-/// runs under `timeout`, which ends the whole pipeline at the deadline.
 async fn last_activity(docker: &Docker, id: &str, deadline: Instant) -> Activity {
     let Some(secs) = secs_left(deadline) else {
         return Activity::Unknown;
@@ -524,7 +494,6 @@ fn is_paused(c: &ContainerInspectResponse) -> bool {
     c.state.as_ref().and_then(|s| s.paused) == Some(true)
 }
 
-/// A paused builder cannot exec, so it is not probed.
 async fn builder_of(
     docker: &Docker,
     c: &ContainerInspectResponse,
@@ -604,7 +573,6 @@ struct Scan {
 fn disk_usage(root: &str) -> Option<(u8, i64)> {
     let path = std::ffi::CString::new(root).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: NUL-terminated path and a properly sized out-param.
     if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 {
         return None;
     }
@@ -618,7 +586,6 @@ fn disk_usage(root: &str) -> Option<(u8, i64)> {
 
 fn local_hostname() -> Option<String> {
     let mut buf = [0u8; 256];
-    // SAFETY: the buffer outlives the call and its length is passed.
     if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
         return None;
     }
@@ -691,8 +658,6 @@ async fn scan(docker: &Docker, limits: &Limits, deadline: Instant) -> Result<Sca
     })
 }
 
-// ── remediation ──────────────────────────────────────────────────────────────
-
 fn done(id: String, title: String, detail: String) -> Finding {
     finding(id, Severity::Info, title, detail)
 }
@@ -714,8 +679,6 @@ fn kept(name: &str, why: &str) -> Finding {
     )
 }
 
-/// Re-checks the builder with a fresh clock and the time left, then stops
-/// and removes it.
 async fn remove_builder(
     docker: &Docker,
     id: &str,
@@ -910,8 +873,6 @@ async fn apply(
     out
 }
 
-// ── entry points ─────────────────────────────────────────────────────────────
-
 fn client() -> Result<Docker> {
     crate::registration::adapter()
         .client()
@@ -933,7 +894,6 @@ pub fn deadline() -> Instant {
     Instant::now() + BUDGET
 }
 
-/// Detects, and remediates too when `act`, all before `deadline`.
 pub async fn run(limits: &Limits, act: bool, deadline: Instant) -> Result<Vec<Finding>> {
     let docker = client()?;
     let now = now()?;
@@ -949,8 +909,6 @@ pub async fn run(limits: &Limits, act: bool, deadline: Instant) -> Result<Vec<Fi
     Ok(out)
 }
 
-/// `f` on a detached thread, abandoned after `limit`: the process exits
-/// without joining it, so a hung call cannot outlive the plugin call.
 async fn blocking_within<T: Send + 'static>(
     limit: Duration,
     f: impl FnOnce() -> T + Send + 'static,
@@ -976,24 +934,18 @@ async fn host_policy(limit: Duration) -> std::result::Result<String, String> {
 
 #[orca_struct(args)]
 pub struct DockerBuildkitGuardArgs {
-    /// Only detect; never remediate, whatever the policy.
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
-    /// Data-root percent full that warns (default 80). Reporting only.
     #[arg(long)]
     #[serde(default, rename = "warnPct")]
     pub warn_pct: Option<u8>,
-    /// Data-root percent full that is critical (default 90); above `warnPct`.
     #[arg(long)]
     #[serde(default, rename = "critPct")]
     pub crit_pct: Option<u8>,
-    /// Hours without BuildKit activity before an anonymous builder is leaked
-    /// (default 6, 1 to 8760).
     #[arg(long)]
     #[serde(default, rename = "idleHours")]
     pub idle_hours: Option<u64>,
-    /// BuildKit cache cap per named builder, in GiB (default 20).
     #[arg(long)]
     #[serde(default, rename = "cacheCapGb")]
     pub cache_cap_gb: Option<u64>,
@@ -1003,22 +955,11 @@ pub struct DockerBuildkitGuardArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug, Clone)]
 pub struct BuildkitGuardReport {
-    /// The host's `system.remediation` policy, or why it could not be read.
     pub policy: String,
     pub applied: bool,
     pub findings: Vec<Finding>,
 }
 
-/// **Guard the Docker data root against BuildKit**: reports the data root's
-/// disk use (`warnPct`/`critPct`, reporting only), anonymous buildx builders
-/// (named `builder-<uuid>`, the setup-buildx-action convention) with no
-/// BuildKit activity for `idleHours`, and named builders whose cache exceeds
-/// `cacheCapGb`. When the host's `system.remediation` policy is `auto_fix` or
-/// `auto_fix_notify` and `dryRun` is not set, removes the leaked builders and
-/// their own state volumes and prunes named builders' cache to the cap; every
-/// action is a finding. Never touches other containers, images, other volumes
-/// or a named builder's existence. Finishes within 25 s; the rest waits for
-/// the next run. Admin.
 #[orca_tool(
     domain = "docker",
     verb = "buildkit_guard",

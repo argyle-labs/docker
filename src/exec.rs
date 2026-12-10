@@ -5,10 +5,6 @@ use plugin_toolkit::prelude::*;
 
 const POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// The exit code of exec `id` once the engine reports it stopped, polling
-/// `polls` times (at least once); `None` if it is still running. The output
-/// stream can close before the process is reaped, so this is the only
-/// reliable status.
 pub(crate) async fn wait_exit(docker: &Docker, id: &str, polls: u32) -> Result<Option<i64>> {
     for _ in 0..polls.max(1) {
         if let Some(code) = exited(docker, id).await? {
@@ -19,8 +15,6 @@ pub(crate) async fn wait_exit(docker: &Docker, id: &str, polls: u32) -> Result<O
     Ok(None)
 }
 
-/// [`wait_exit`], polling until `deadline` rather than a count; always
-/// inspects at least once, even with no time left.
 pub(crate) async fn wait_exit_until(
     docker: &Docker,
     id: &str,
