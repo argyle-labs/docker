@@ -142,7 +142,7 @@ pub fn keep_reason(
 ) -> Option<&'static str> {
     if b.paused {
         Some("it is paused; an operator may have paused it")
-    } else if b.busy || !b.idle_since.is_some_and(|t| now - t >= limits.idle_secs) {
+    } else if b.busy || b.idle_since.is_none_or(|t| now - t < limits.idle_secs) {
         Some("it showed BuildKit activity on the re-check")
     } else if b.running && remaining < STOP_NEEDS {
         Some("not enough time left to stop it; next run")
