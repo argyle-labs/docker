@@ -29,7 +29,7 @@ use std::sync::{Mutex, OnceLock};
 
 use plugin_toolkit::containers::{
     AdapterError, Container, ContainerMount, ContainerPort, ContainerState, ExecOutput, ListFilter,
-    LogTail, RestartPolicy, RuntimeAdapter, RuntimeKind, local_hostname,
+    LogTail, PruneReport, RestartPolicy, RuntimeAdapter, RuntimeKind, local_hostname,
 };
 
 /// Local docker adapter. Each operation resolves the active runtime host and
@@ -405,6 +405,60 @@ impl RuntimeAdapter for DockerAdapter {
             stdout,
             stderr,
         })
+    }
+
+    fn supports_build_cache_prune(&self) -> bool {
+        true
+    }
+
+    async fn prune_build_cache(
+        &self,
+        keep_bytes: u64,
+        dry_run: bool,
+    ) -> Result<PruneReport, AdapterError> {
+        let (client, host) = self.engine()?;
+        let keep = i64::try_from(keep_bytes).unwrap_or(i64::MAX);
+        crate::prune::build_cache(&client, keep, dry_run)
+            .await
+            .map_err(|e| at(&host, map_bollard_err(e)))?
+            .map(report)
+            .map_err(|d| declined(&host, d))
+    }
+
+    fn supports_dangling_image_prune(&self) -> bool {
+        true
+    }
+
+    async fn prune_dangling_images(&self, dry_run: bool) -> Result<PruneReport, AdapterError> {
+        let (client, host) = self.engine()?;
+        let refs = crate::prune::stack_image_refs(&client).await;
+        prune_dangling(&client, &host, refs.as_ref(), dry_run).await
+    }
+}
+
+async fn prune_dangling(
+    client: &Docker,
+    host: &str,
+    refs: Option<&std::collections::HashSet<String>>,
+    dry_run: bool,
+) -> Result<PruneReport, AdapterError> {
+    crate::prune::dangling(client, refs, dry_run)
+        .await
+        .map(report)
+        .map_err(|e| at(host, map_bollard_err(e)))
+}
+
+fn declined(host: &str, d: crate::prune::Declined) -> AdapterError {
+    match d {
+        crate::prune::Declined::Refused(m) => AdapterError::Refused(format!("{host}: {m}")),
+        crate::prune::Declined::Malformed(m) => AdapterError::Malformed(format!("{host}: {m}")),
+    }
+}
+
+fn report(r: crate::prune::Reclaimed) -> PruneReport {
+    PruneReport {
+        reclaimed_bytes: u64::try_from(r.bytes).unwrap_or(0),
+        items: r.ids,
     }
 }
 
@@ -1461,5 +1515,112 @@ mod tests {
                 "{op:?}: {result:?}"
             );
         }
+    }
+
+    #[test]
+    fn adapter_reports_both_prunes_as_supported() {
+        let adapter = DockerAdapter::new();
+        assert!(adapter.supports_build_cache_prune());
+        assert!(adapter.supports_dangling_image_prune());
+    }
+
+    #[test]
+    fn build_cache_prune_reports_deleted_caches_and_bytes() {
+        use crate::test_engine::{FakeEngine, Route};
+        let e = FakeEngine::routed(vec![
+            Route::new("GET", "/version", 200, r#"{"ApiVersion":"1.52"}"#),
+            Route::new(
+                "POST",
+                "/build/prune",
+                200,
+                r#"{"CachesDeleted":["x"],"SpaceReclaimed":42}"#,
+            ),
+        ]);
+        let adapter = DockerAdapter::with_client(e.client());
+        let r = plugin_toolkit::reactor::block_on(adapter.prune_build_cache(1000, false)).unwrap();
+        assert_eq!(
+            r,
+            PruneReport {
+                reclaimed_bytes: 42,
+                items: vec!["x".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn build_cache_prune_on_an_old_engine_is_refused() {
+        use crate::test_engine::{FakeEngine, Route};
+        let e = FakeEngine::routed(vec![Route::new(
+            "GET",
+            "/version",
+            200,
+            r#"{"ApiVersion":"1.47"}"#,
+        )]);
+        let adapter = DockerAdapter::with_client(e.client());
+        let r = plugin_toolkit::reactor::block_on(adapter.prune_build_cache(1000, false));
+        assert!(
+            matches!(r, Err(AdapterError::Refused(m)) if m.starts_with("test: ") && m.contains("1.48"))
+        );
+    }
+
+    fn dangling_engine(remove_status: u16) -> crate::test_engine::FakeEngine {
+        use crate::test_engine::{FakeEngine, Route};
+        FakeEngine::routed(vec![
+            Route::new(
+                "GET",
+                "/images/json",
+                200,
+                r#"[{"Id":"sha256:dead","ParentId":"","RepoTags":[],"RepoDigests":[],"Created":0,"Size":100,"SharedSize":-1,"Labels":{},"Containers":-1},{"Id":"sha256:pinned","ParentId":"","RepoTags":["<none>:<none>"],"RepoDigests":["app@sha256:abc"],"Created":0,"Size":50,"SharedSize":-1,"Labels":{},"Containers":-1}]"#,
+            ),
+            Route::new("GET", "/containers/json", 200, "[]"),
+            Route::new(
+                "DELETE",
+                "/images/sha256:dead",
+                remove_status,
+                if remove_status == 200 {
+                    "[]"
+                } else {
+                    r#"{"message":"boom"}"#
+                },
+            ),
+            Route::new("DELETE", "/images/sha256:pinned", 200, "[]"),
+        ])
+    }
+
+    #[test]
+    fn dangling_image_prune_with_unknown_refs_keeps_digest_pinned_images() {
+        let e = dangling_engine(200);
+        let r = plugin_toolkit::reactor::block_on(prune_dangling(&e.client(), "h", None, false))
+            .unwrap();
+        assert_eq!(
+            r,
+            PruneReport {
+                reclaimed_bytes: 100,
+                items: vec!["sha256:dead".into()],
+            }
+        );
+        assert_eq!(e.paths("DELETE"), vec!["/images/sha256:dead"]);
+    }
+
+    #[test]
+    fn dangling_image_prune_takes_a_pinned_image_no_stack_references() {
+        let e = dangling_engine(200);
+        let refs = std::collections::HashSet::from(["other@sha256:def".to_string()]);
+        let r =
+            plugin_toolkit::reactor::block_on(prune_dangling(&e.client(), "h", Some(&refs), true))
+                .unwrap();
+        assert_eq!(r.items, vec!["sha256:dead", "sha256:pinned"]);
+        assert_eq!(r.reclaimed_bytes, 150);
+        assert!(e.paths("DELETE").is_empty());
+    }
+
+    #[test]
+    fn dangling_image_prune_maps_an_engine_failure() {
+        let e = dangling_engine(500);
+        let r = plugin_toolkit::reactor::block_on(prune_dangling(&e.client(), "h", None, false));
+        assert!(
+            matches!(&r, Err(AdapterError::Transport(m)) if m.contains("500")),
+            "{r:?}"
+        );
     }
 }
