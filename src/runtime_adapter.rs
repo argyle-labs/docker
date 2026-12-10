@@ -594,11 +594,10 @@ struct PublishedPort {
     protocol: String,
 }
 
-/// The released `ContainerPort` has no host address yet, so the bind IP is
-/// dropped here; it maps across once orca#1306 ships `host_ip`.
 impl From<PublishedPort> for ContainerPort {
     fn from(p: PublishedPort) -> Self {
         ContainerPort {
+            host_ip: p.host_ip,
             host_port: p.host_port,
             container_port: p.container_port,
             protocol: p.protocol,
@@ -610,16 +609,11 @@ impl From<PublishedPort> for ContainerPort {
 /// into one row per host publish. Exposed-but-unpublished ports carry no
 /// bindings and drop out. Docker lists a wildcard publish once per address
 /// family (`0.0.0.0` and `::`); both collapse to a single wildcard row.
-/// Binds that differ only by host IP become identical once the IP is
-/// dropped; keep one row per host publish.
 fn container_ports(map: PortMap) -> Vec<ContainerPort> {
-    let mut out: Vec<ContainerPort> = Vec::new();
-    for port in published_ports(map).into_iter().map(ContainerPort::from) {
-        if !out.contains(&port) {
-            out.push(port);
-        }
-    }
-    out
+    published_ports(map)
+        .into_iter()
+        .map(ContainerPort::from)
+        .collect()
 }
 
 fn published_ports(map: PortMap) -> Vec<PublishedPort> {
@@ -1136,7 +1130,7 @@ mod tests {
     }
 
     #[test]
-    fn container_ports_dedupe_binds_differing_only_by_ip() {
+    fn container_ports_keep_one_row_per_bind_ip() {
         let resp: ContainerInspectResponse = plugin_toolkit::serde_json::from_str(
             r#"{"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"},{"HostIp":"192.168.1.20","HostPort":"8080"}]}}}"#,
         )
@@ -1146,14 +1140,13 @@ mod tests {
                 .and_then(|n| n.ports)
                 .unwrap_or_default(),
         );
-        assert_eq!(
-            ports,
-            vec![ContainerPort {
-                host_port: 8080,
-                container_port: 80,
-                protocol: "tcp".to_string(),
-            }]
-        );
+        let port = |ip: &str| ContainerPort {
+            host_ip: Some(ip.to_string()),
+            host_port: 8080,
+            container_port: 80,
+            protocol: "tcp".to_string(),
+        };
+        assert_eq!(ports, vec![port("127.0.0.1"), port("192.168.1.20")]);
     }
 
     #[test]
@@ -1167,6 +1160,7 @@ mod tests {
         assert_eq!(
             c.ports,
             vec![ContainerPort {
+                host_ip: None,
                 host_port: 8081,
                 container_port: 8080,
                 protocol: "tcp".to_string(),
