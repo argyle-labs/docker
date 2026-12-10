@@ -7,6 +7,7 @@
 //! No bollard yet. When a real Engine API call site lands (exec streaming,
 //! event subscription) we'll add a third layer rather than retro-fitting.
 
+pub mod buildkit_guard;
 #[allow(clippy::disallowed_methods)]
 pub mod cgroup;
 pub mod compose;

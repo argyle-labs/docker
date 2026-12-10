@@ -25,7 +25,8 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
         .container_runtime(docker::runtime_adapter::DockerAdapter::new())
         .unit(docker::registration::unit_provider())
         .topology(docker::registration::DockerTopology)
-        .subprocess_env(docker::registration::DockerEnv);
+        .subprocess_env(docker::registration::DockerEnv)
+        .diagnostics(docker::registration::DockerDiagnostics);
     for def in docker::deploy::backend_defs() {
         plugin = plugin.backend(def, Box::new(docker::deploy::dispatch));
     }

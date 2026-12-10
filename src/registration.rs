@@ -15,6 +15,10 @@
 
 use std::sync::OnceLock;
 
+use plugin_toolkit::contract::BoxFuture;
+use plugin_toolkit::contract::diagnostics::{
+    DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome,
+};
 use plugin_toolkit::contract::subprocess_env::{EnvProvider, EnvVar};
 use plugin_toolkit::contract::topology::{TopologyClaim, TopologyCollector};
 
@@ -66,6 +70,39 @@ impl EnvProvider for DockerEnv {
                 value: host,
             }],
             None => Vec::new(),
+        })
+    }
+}
+
+pub struct DockerDiagnostics;
+
+impl DiagnosticsProvider for DockerDiagnostics {
+    fn name(&self) -> &str {
+        crate::buildkit_guard::PROVIDER
+    }
+
+    fn diagnose(
+        &self,
+        _args: DiagnoseArgs,
+    ) -> BoxFuture<'_, plugin_toolkit::anyhow::Result<Vec<Finding>>> {
+        Box::pin(crate::buildkit_guard::run(
+            &crate::buildkit_guard::Limits::DEFAULT,
+            false,
+            crate::buildkit_guard::deadline(),
+        ))
+    }
+
+    fn repair(
+        &self,
+        args: RepairArgs,
+    ) -> BoxFuture<'_, plugin_toolkit::anyhow::Result<RepairOutcome>> {
+        Box::pin(async move {
+            Ok(RepairOutcome {
+                id: args.repair_id,
+                provider: self.name().to_string(),
+                ok: false,
+                message: "run docker.buildkit_guard as an admin to clean up".to_string(),
+            })
         })
     }
 }

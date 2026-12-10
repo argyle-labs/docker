@@ -1100,6 +1100,7 @@ mod tests {
                 },
             ],
             ports: vec!["8080:80".into()],
+            loopback_publish: false,
         }
     }
 
@@ -1187,6 +1188,7 @@ mod tests {
             let mut s = spec();
             s.name = name.into();
             s.mounts.clear();
+            s.ports.clear();
             for op in ["launch", "provision"] {
                 let r =
                     plugin_toolkit::reactor::block_on(dispatch_op(&target, op, json!({"spec": s})));
