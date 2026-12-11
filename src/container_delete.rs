@@ -1,4 +1,4 @@
-//! `docker.container_delete` — remove one container by name. A running
+//! `docker.container_delete` — remove one container by engine id. A running
 //! container is refused unless `force`; the dry run inspects and reports the
 //! exact container that would be removed.
 
@@ -11,16 +11,18 @@ const TOOL: &str = "docker.container_delete";
 
 #[orca_struct(args)]
 pub struct DockerContainerDeleteArgs {
-    #[orca(description = "Container name (as `docker ps` shows it, without the leading `/`).")]
+    #[orca(
+        description = "Container id: the full 64-hex id or a unique prefix of at least 12 hex."
+    )]
     #[arg(long)]
-    pub name: String,
+    pub id: String,
     #[orca(description = "Stop and remove a running container.")]
     #[arg(long)]
     #[serde(default)]
     pub force: bool,
     #[orca(description = "Return what would be removed and change nothing. Omitted, applies.")]
     #[arg(long)]
-    #[serde(default, rename = "dryRun", alias = "dry_run")]
+    #[serde(default, rename = "dryRun")]
     pub dry_run: bool,
 }
 
@@ -38,17 +40,12 @@ pub struct ContainerDeleteOutput {
     pub force: bool,
 }
 
-/// A container name as the engine accepts it: `[A-Za-z0-9][A-Za-z0-9_.-]*`,
-/// an optional leading `/` dropped.
-pub fn parse_name(raw: &str) -> Result<String> {
-    let name = raw.trim().strip_prefix('/').unwrap_or(raw.trim());
-    let mut chars = name.chars();
-    let valid = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
-    if !valid {
-        bail!("'{raw}' is not a valid container name");
+pub fn parse_id(raw: &str) -> Result<String> {
+    let id = raw.trim().to_ascii_lowercase();
+    if !(12..=64).contains(&id.len()) || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("'{raw}' is not a container id (12 to 64 hex characters)");
     }
-    Ok(name.to_owned())
+    Ok(id)
 }
 
 pub fn describe(c: &ContainerInspectResponse, force: bool) -> ContainerDeleteOutput {
@@ -74,24 +71,29 @@ pub async fn plan(
     docker: &Docker,
     args: &DockerContainerDeleteArgs,
 ) -> Result<ContainerDeleteOutput> {
-    let name = parse_name(&args.name)?;
+    let id = parse_id(&args.id)?;
     let opts = InspectContainerOptionsBuilder::new().build();
-    let c = match docker.inspect_container(&name, Some(opts)).await {
+    let c = match docker.inspect_container(&id, Some(opts)).await {
         Ok(c) => c,
         Err(bollard::errors::Error::DockerResponseServerError {
             status_code: 404, ..
-        }) => bail!("no container named '{name}'"),
-        Err(e) => bail!("inspect container {name}: {e}"),
+        }) => bail!("no container with id '{id}'"),
+        Err(e) => bail!("inspect container {id}: {e}"),
     };
     let out = describe(&c, args.force);
-    if out.name != name {
+    if !out.id.starts_with(&id) {
         bail!(
-            "'{name}' resolves to container '{}'; pass its exact name",
+            "'{id}' resolves to container {} ('{}'); pass its id",
+            out.id,
             out.name
         );
     }
     if out.running && !args.force {
-        bail!("container '{name}' is running; stop it first or pass force");
+        bail!(
+            "container '{}' ({}) is running; stop it first or pass force",
+            out.name,
+            out.id
+        );
     }
     Ok(out)
 }
@@ -118,7 +120,7 @@ pub async fn apply(
 
 #[orca_tool(
     id = "01a263f2-a829-72df-aa94-14749a0b7a44",
-    description = "**Remove a container** by name. Refuses a running container unless `force`; anonymous volumes are kept. `dryRun` reports the container that would be removed.",
+    description = "**Remove a container** by id. Refuses a running container unless `force`; anonymous volumes are kept. `dryRun` reports the container that would be removed.",
     domain = "docker",
     verb = "container_delete",
     role = "admin",
@@ -146,22 +148,29 @@ mod tests {
     use crate::test_engine::{FakeEngine, Route};
     use plugin_toolkit::serde_json::json;
 
-    fn args(name: &str, force: bool, dry_run: bool) -> DockerContainerDeleteArgs {
+    fn args(id: &str, force: bool, dry_run: bool) -> DockerContainerDeleteArgs {
         DockerContainerDeleteArgs {
-            name: name.into(),
+            id: id.into(),
             force,
             dry_run,
         }
     }
 
+    const ID: &str = "abc123def4567890abc123def4567890abc123def4567890abc123def4567890";
+    const PREFIX: &str = "abc123def456";
+
     fn engine(running: bool) -> FakeEngine {
+        engine_returning(PREFIX, ID, running)
+    }
+
+    fn engine_returning(asked: &str, full: &str, running: bool) -> FakeEngine {
         FakeEngine::routed(vec![
             Route::new(
                 "GET",
-                "/containers/web-1/json",
+                format!("/containers/{asked}/json"),
                 200,
                 json!({
-                    "Id": "abc123",
+                    "Id": full,
                     "Name": "/web-1",
                     "State": { "Running": running },
                     "Config": {
@@ -171,7 +180,7 @@ mod tests {
                 })
                 .to_string(),
             ),
-            Route::new("DELETE", "/containers/abc123", 204, ""),
+            Route::new("DELETE", format!("/containers/{full}"), 204, ""),
         ])
     }
 
@@ -180,25 +189,57 @@ mod tests {
     }
 
     #[test]
-    fn names_are_validated_the_same_for_dry_run_and_execute() {
-        assert_eq!(parse_name("/web-1").unwrap(), "web-1");
-        assert_eq!(parse_name("a.b_c-1").unwrap(), "a.b_c-1");
-        for bad in ["", "-x", "a/b", "a b", "../x"] {
-            assert!(parse_name(bad).is_err(), "{bad}");
+    fn ids_are_validated_the_same_for_dry_run_and_execute() {
+        assert_eq!(parse_id(" ABC123DEF456 ").unwrap(), PREFIX);
+        assert_eq!(parse_id(ID).unwrap(), ID);
+        for bad in [
+            "",
+            "abc123def45",
+            "web-1",
+            "abc123def45z",
+            &format!("{ID}0"),
+        ] {
+            assert!(parse_id(bad).is_err(), "{bad}");
         }
         let e = FakeEngine::routed(vec![]);
         for dry in [true, false] {
-            assert!(run(&e, args("a b", false, dry)).is_err());
+            assert!(run(&e, args("web-1", false, dry)).is_err());
         }
         assert!(e.requests().is_empty());
     }
 
     #[test]
+    fn a_prefix_resolves_to_the_full_id_and_removes_by_it() {
+        let e = engine(false);
+        let out = run(&e, args(PREFIX, false, false)).unwrap();
+        assert!(out.executed);
+        assert_eq!(out.id, ID);
+        assert_eq!(out.name, "web-1");
+        let deletes = e.targets("DELETE");
+        assert_eq!(deletes.len(), 1);
+        assert!(
+            deletes[0].contains(&format!("/containers/{ID}")),
+            "{deletes:?}"
+        );
+    }
+
+    #[test]
+    fn an_id_resolving_to_a_different_container_is_refused() {
+        let other = "fff123def4567890abc123def4567890abc123def4567890abc123def4567890";
+        for dry in [true, false] {
+            let e = engine_returning(PREFIX, other, false);
+            let err = run(&e, args(PREFIX, false, dry)).unwrap_err();
+            assert!(err.to_string().contains("pass its id"), "{err}");
+            assert!(e.paths("DELETE").is_empty());
+        }
+    }
+
+    #[test]
     fn a_dry_run_reports_the_container_and_removes_nothing() {
         let e = engine(false);
-        let out = run(&e, args("web-1", false, true)).unwrap();
+        let out = run(&e, args(PREFIX, false, true)).unwrap();
         assert!(!out.executed);
-        assert_eq!(out.id, "abc123");
+        assert_eq!(out.id, ID);
         assert_eq!(out.image, "nginx:1");
         assert_eq!(out.stack.as_deref(), Some("site"));
         assert!(e.paths("DELETE").is_empty());
@@ -208,7 +249,7 @@ mod tests {
     fn a_running_container_is_refused_without_force_in_both_modes() {
         for dry in [true, false] {
             let e = engine(true);
-            let err = run(&e, args("web-1", false, dry)).unwrap_err();
+            let err = run(&e, args(PREFIX, false, dry)).unwrap_err();
             assert!(err.to_string().contains("is running"), "{err}");
             assert!(e.paths("DELETE").is_empty());
         }
@@ -217,29 +258,29 @@ mod tests {
     #[test]
     fn execute_removes_by_id_and_force_is_passed() {
         let e = engine(true);
-        let out = run(&e, args("web-1", true, false)).unwrap();
+        let out = run(&e, args(PREFIX, true, false)).unwrap();
         assert!(out.executed && out.running && out.force);
         let deletes = e.targets("DELETE");
         assert_eq!(deletes.len(), 1);
-        assert!(deletes[0].contains("/containers/abc123"), "{deletes:?}");
+        assert!(
+            deletes[0].contains(&format!("/containers/{ID}")),
+            "{deletes:?}"
+        );
         assert!(deletes[0].contains("force=true"), "{deletes:?}");
     }
 
     #[test]
     fn a_missing_container_is_an_error() {
         let e = FakeEngine::routed(vec![]);
-        let err = run(&e, args("gone", false, true)).unwrap_err();
-        assert!(
-            err.to_string().contains("no container named 'gone'"),
-            "{err}"
-        );
+        let err = run(&e, args(PREFIX, false, true)).unwrap_err();
+        assert!(err.to_string().contains("no container with id"), "{err}");
     }
 
     #[test]
     fn refuses_a_non_admin_caller() {
         for ctx in crate::test_support::non_admins() {
             let err = plugin_toolkit::reactor::block_on(docker_container_delete(
-                args("web-1", false, true),
+                args(PREFIX, false, true),
                 &ctx,
             ))
             .unwrap_err();

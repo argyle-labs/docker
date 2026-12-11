@@ -1445,12 +1445,25 @@ pub fn compose_yaml(c: &ContainerInspectOutput) -> ContainerComposeOutput {
     ContainerComposeOutput { service, yaml }
 }
 
+/// A container name as the engine accepts it: `[A-Za-z0-9][A-Za-z0-9_.-]*`,
+/// an optional leading `/` dropped.
+pub fn parse_name(raw: &str) -> Result<String> {
+    let name = raw.trim().strip_prefix('/').unwrap_or(raw.trim());
+    let mut chars = name.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if !valid {
+        bail!("'{raw}' is not a valid container name");
+    }
+    Ok(name.to_owned())
+}
+
 pub async fn inspect(
     docker: &Docker,
     container: &str,
     view: View,
 ) -> Result<ContainerInspectOutput> {
-    let target = crate::container_delete::parse_name(container)?;
+    let target = parse_name(container)?;
     let opts = InspectContainerOptionsBuilder::new().build();
     match docker.inspect_container(&target, Some(opts)).await {
         Ok(c) => {
