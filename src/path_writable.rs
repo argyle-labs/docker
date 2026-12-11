@@ -7,7 +7,7 @@ use plugin_toolkit::prelude::*;
 
 #[orca_struct(args)]
 pub struct DockerPathWritableArgs {
-    /// Absolute directory to probe.
+    #[orca(description = "Absolute directory to probe.")]
     #[arg(long)]
     pub path: String,
 }
@@ -48,9 +48,13 @@ pub fn probe(path: &str) -> Result<PathWritableOutput> {
     })
 }
 
-/// **Can orca write here**: creates and removes a temp file in `path` as the
-/// plugin's user and reports whether that worked, with the uid/gid tried.
-#[orca_tool(domain = "docker", verb = "path_writable", role = "read")]
+#[orca_tool(
+    id = "01a263f2-a833-7205-826c-6b86bac22186",
+    domain = "docker",
+    verb = "path_writable",
+    role = "read",
+    description = "**Can orca write here**: creates and removes a temp file in `path` as the plugin's user and reports whether that worked, with the uid/gid tried."
+)]
 async fn docker_path_writable(
     args: DockerPathWritableArgs,
     _ctx: &ToolCtx,

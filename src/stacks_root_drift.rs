@@ -18,9 +18,9 @@ const ENGINE_BUDGET: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StacksRootDrift {
     pub configured: Vec<String>,
-    /// Parent dirs of every live project working dir.
+    #[orca(description = "Parent dirs of every live project working dir.")]
     pub observed_roots: Vec<String>,
-    /// Project working dirs outside every configured root.
+    #[orca(description = "Project working dirs outside every configured root.")]
     pub outside: Vec<String>,
 }
 

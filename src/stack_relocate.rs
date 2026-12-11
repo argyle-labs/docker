@@ -85,7 +85,7 @@ pub async fn bindings_of(row: &StackRow) -> Result<Vec<StackBinding>> {
 
 #[orca_struct(args)]
 pub struct DockerStackBindingsArgs {
-    /// One stack; omitted, every registered stack.
+    #[orca(description = "One stack; omitted, every registered stack.")]
     #[arg(long)]
     #[serde(default)]
     pub stack: Option<String>,
@@ -98,9 +98,13 @@ pub struct StackBindingsOutput {
     pub stacks: Vec<StackBindings>,
 }
 
-/// **List each stack's bind mounts** and whether each lies inside the
-/// stack's own dir (moves with it) or outside (stays put). Read-only.
-#[orca_tool(domain = "docker", verb = "stack_bindings", role = "read")]
+#[orca_tool(
+    id = "01a263f2-a825-7be2-9f6c-8e2b4bb37cc2",
+    domain = "docker",
+    verb = "stack_bindings",
+    role = "read",
+    description = "**List each stack's bind mounts** and whether each lies inside the stack's own dir (moves with it) or outside (stays put). Read-only."
+)]
 async fn docker_stack_bindings(
     args: DockerStackBindingsArgs,
     _ctx: &ToolCtx,
@@ -358,16 +362,17 @@ pub fn verify(dst: &Path, snap: &BTreeMap<PathBuf, Entry>) -> Result<()> {
 pub struct DockerStackRelocateArgs {
     #[arg(long)]
     pub stack: String,
-    /// Absolute stacks root to move the stack under; it lands at
-    /// `<newRoot>/<stack>`.
+    #[orca(
+        description = "Absolute stacks root to move the stack under; it lands at `<newRoot>/<stack>`."
+    )]
     #[arg(long)]
     #[serde(rename = "newRoot", alias = "new_root")]
     pub new_root: String,
-    /// Repoint absolute paths into the old stack dir at the new one.
+    #[orca(description = "Repoint absolute paths into the old stack dir at the new one.")]
     #[arg(long)]
     #[serde(default)]
     pub rewrite: bool,
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -379,7 +384,7 @@ pub struct DockerStackRelocateArgs {
 pub struct RelocateOutput {
     pub executed: bool,
     pub stack: String,
-    /// Kept after the move; delete it once the stack is confirmed healthy.
+    #[orca(description = "Kept after the move; delete it once the stack is confirmed healthy.")]
     pub old_dir: String,
     pub new_dir: String,
     pub bindings: Vec<StackBinding>,
@@ -574,15 +579,9 @@ async fn relocate(args: &DockerStackRelocateArgs) -> Result<RelocateOutput> {
     })
 }
 
-/// **Move a stack to another root on this host**: takes the stack down,
-/// copies its dir (bind data inside it included) to `<newRoot>/<stack>`
-/// keeping modes and owners, verifies every file's sha256, repoints the
-/// registry, brings it up there and waits for health (re-poll
-/// `docker.stack_wait_healthy` while `ready` is false). Absolute paths into
-/// the old dir are refused unless `rewrite`. The old dir is kept and
-/// returned for later deletion. `dryRun` returns the binds, rewrites, file
-/// count and bytes.
 #[orca_tool(
+    id = "01a263f2-a825-7328-93f6-1afe3c91ce32",
+    description = "**Move a stack to another root on this host**: takes the stack down, copies its dir (bind data inside it included) to `<newRoot>/<stack>` keeping modes and owners, verifies every file's sha256, repoints the registry, brings it up there and waits for health (re-poll `docker.stack_wait_healthy` while `ready` is false). Absolute paths into the old dir are refused unless `rewrite`. The old dir is kept and returned for later deletion. `dryRun` returns the binds, rewrites, file count and bytes.",
     domain = "docker",
     verb = "stack_relocate",
     role = "admin",

@@ -554,12 +554,13 @@ pub async fn report(
 
 #[orca_struct(args)]
 pub struct DockerImageStatusArgs {
-    /// Limit to one stack, registered or discovered.
+    #[orca(description = "Limit to one stack, registered or discovered.")]
     #[arg(long)]
     #[serde(default)]
     pub stack: Option<String>,
-    /// Leave out containers outside any compose project, saving their
-    /// registry lookups.
+    #[orca(
+        description = "Leave out containers outside any compose project, saving their registry lookups."
+    )]
     #[arg(long)]
     #[serde(default, rename = "skipStandalone", alias = "skip_standalone")]
     pub skip_standalone: bool,
@@ -574,22 +575,9 @@ fn require_docker(absent: bool) -> Result<()> {
     Ok(())
 }
 
-/// **Check every container on the host for image updates**: each registered
-/// stack, each compose project discovered from container labels (`source`
-/// says which, or `conflict`/`unreadable`/`unmatched` with the reason in
-/// `error` while its services are still reported from their containers), and
-/// each container outside any compose project under `standalone`. Per
-/// service (running or stopped; one-off containers excluded), the local and
-/// registry digests of its image and whether they differ. A registry lookup
-/// that fails reports `updateAvailable: null` with the error, never "up to
-/// date". `basis` says whether the comparison was against a multi-platform
-/// index or a single-platform manifest; an index can change without this
-/// platform's image changing. Private registries authenticate with the secret
-/// `registry.<host>.auth` (`username:password`, host as in `ghcr.io` or
-/// `docker.io`); without one they report the access error. Each unpinned tag
-/// is a registry manifest lookup per run, which may count against Docker
-/// Hub's rate limit for anonymous and free accounts. Changes nothing.
 #[orca_tool(
+    id = "01a263f2-a827-75db-8177-df909890cf9d",
+    description = "**Check every container on the host for image updates**: each registered stack, each compose project discovered from container labels (`source` says which, or `conflict`/`unreadable`/`unmatched` with the reason in `error` while its services are still reported from their containers), and each container outside any compose project under `standalone`. Per service (running or stopped; one-off containers excluded), the local and registry digests of its image and whether they differ. A registry lookup that fails reports `updateAvailable: null` with the error, never \"up to date\". `basis` says whether the comparison was against a multi-platform index or a single-platform manifest; an index can change without this platform's image changing. Private registries authenticate with the secret `registry.<host>.auth` (`username:password`, host as in `ghcr.io` or `docker.io`); without one they report the access error. Each unpinned tag is a registry manifest lookup per run, which may count against Docker Hub's rate limit for anonymous and free accounts. Changes nothing.",
     domain = "docker",
     verb = "image_status",
     role = "read",

@@ -169,11 +169,11 @@ async fn run(cmd: Command) -> Result<Output> {
 
 #[orca_struct(args)]
 pub struct DockerInstallArgs {
-    /// Container runtime to provision.
+    #[orca(description = "Container runtime to provision.")]
     #[arg(long, value_enum, default_value_t = ContainerRuntime::Colima)]
     #[serde(default)]
     pub runtime: ContainerRuntime,
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -183,24 +183,21 @@ pub struct DockerInstallArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DockerInstallOutput {
-    /// true: nothing was changed.
+    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
-    /// The script and runtime execute runs.
+    #[orca(description = "The script and runtime execute runs.")]
     pub plan: String,
     pub provisioned: bool,
-    /// The script's stdout (when executing).
+    #[orca(description = "The script's stdout (when executing).")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how_to_execute: Option<String>,
 }
 
-/// **Provision a container runtime on this host.** Runs `scripts/install.sh`,
-/// which installs the requested runtime (docker engine, colima, or podman) via
-/// the right method for this target — brew on macOS; apt/apk/pacman/dnf on
-/// Linux; rpm-ostree layering on atomic hosts (Bazzite/Silverblue) — and starts
-/// it. Idempotent: a present, running runtime is left untouched. With `dry_run`, returns what would run and changes nothing.
 #[orca_tool(
+    id = "01a263f2-a830-7f00-8803-ee5ada4a5d95",
+    description = "**Provision a container runtime on this host.** Runs `scripts/install.sh`, which installs the requested runtime (docker engine, colima, or podman) via the right method for this target — brew on macOS; apt/apk/pacman/dnf on Linux; rpm-ostree layering on atomic hosts (Bazzite/Silverblue) — and starts it. Idempotent: a present, running runtime is left untouched. With `dry_run`, returns what would run and changes nothing.",
     domain = "docker",
     verb = "install",
     local_only = true,
@@ -241,11 +238,11 @@ async fn docker_install(args: DockerInstallArgs, ctx: &ToolCtx) -> Result<Docker
 
 #[orca_struct(args)]
 pub struct DockerEngineUpdateArgs {
-    /// Container runtime to upgrade.
+    #[orca(description = "Container runtime to upgrade.")]
     #[arg(long, value_enum, default_value_t = ContainerRuntime::Colima)]
     #[serde(default)]
     pub runtime: ContainerRuntime,
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -255,24 +252,21 @@ pub struct DockerEngineUpdateArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DockerEngineUpdateOutput {
-    /// true: nothing was changed.
+    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
-    /// The script and runtime execute runs.
+    #[orca(description = "The script and runtime execute runs.")]
     pub plan: String,
     pub updated: bool,
-    /// The script's stdout (when executing).
+    #[orca(description = "The script's stdout (when executing).")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how_to_execute: Option<String>,
 }
 
-/// **Upgrade a container runtime** on this host. Runs `scripts/update.sh`, which
-/// bumps the runtime (docker engine, colima/lima, or podman) to the latest
-/// available release and restarts the daemon. Distinct from `docker.update`,
-/// which patches a registered runtime. With `dry_run`, returns what would
-/// run and changes nothing.
 #[orca_tool(
+    id = "01a263f2-a830-7c02-b800-e72dfd14be58",
+    description = "**Upgrade a container runtime** on this host. Runs `scripts/update.sh`, which bumps the runtime (docker engine, colima/lima, or podman) to the latest available release and restarts the daemon. Distinct from `docker.update`, which patches a registered runtime. With `dry_run`, returns what would run and changes nothing.",
     domain = "docker",
     verb = "engine_update",
     local_only = true,
@@ -316,17 +310,18 @@ async fn docker_engine_update(
 
 #[orca_struct(args)]
 pub struct DockerBackupArgs {
-    /// Absolute directory to write the `.tar.gz` into, created if missing.
-    /// Must resolve, symlinks included, inside one of the daemon's backup
-    /// roots (`ORCA_DOCKER_BACKUP_ROOTS`, else `/mnt/backups`).
+    #[orca(
+        description = "Absolute directory to write the `.tar.gz` into, created if missing. Must resolve, symlinks included, inside one of the daemon's backup roots (`ORCA_DOCKER_BACKUP_ROOTS`, else `/mnt/backups`)."
+    )]
     #[arg(long)]
     pub destination: String,
-    /// Absolute host path of the colima state dir to archive (default
-    /// `$HOME/.colima`). Must resolve inside `$HOME/.colima`.
+    #[orca(
+        description = "Absolute host path of the colima state dir to archive (default `$HOME/.colima`). Must resolve inside `$HOME/.colima`."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub state_path: Option<String>,
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -336,26 +331,24 @@ pub struct DockerBackupArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DockerBackupOutput {
-    /// true: nothing was changed.
+    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
-    /// Resolved directory the archive is (or would be) written into.
+    #[orca(description = "Resolved directory the archive is (or would be) written into.")]
     pub destination: String,
-    /// Resolved state dir that is (or would be) archived.
+    #[orca(description = "Resolved state dir that is (or would be) archived.")]
     pub state_path: String,
-    /// Absolute path of the archive written, mode 0600 (when executing).
+    #[orca(description = "Absolute path of the archive written, mode 0600 (when executing).")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<String>,
-    /// State entries left out of the archive, with the reason.
+    #[orca(description = "State entries left out of the archive, with the reason.")]
     pub excluded: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how_to_execute: Option<String>,
 }
 
-/// **Back up the engine's persistent state** (the colima/lima profile dir, or a
-/// supplied state path inside it) to a `.tar.gz` in the destination directory.
-/// Captures the engine VM profile + config so a reprovisioned host can be
-/// restored. With `dry_run`, returns what would run and changes nothing.
 #[orca_tool(
+    id = "01a263f2-a830-7478-83db-763c7ebdc64e",
+    description = "**Back up the engine's persistent state** (the colima/lima profile dir, or a supplied state path inside it) to a `.tar.gz` in the destination directory. Captures the engine VM profile + config so a reprovisioned host can be restored. With `dry_run`, returns what would run and changes nothing.",
     domain = "docker",
     verb = "backup",
     local_only = true,
@@ -427,17 +420,18 @@ async fn backup(
 
 #[orca_struct(args)]
 pub struct DockerRestoreArgs {
-    /// Absolute path to a `.tar.gz` produced by `docker.backup`, inside one of
-    /// the daemon's backup roots.
+    #[orca(
+        description = "Absolute path to a `.tar.gz` produced by `docker.backup`, inside one of the daemon's backup roots."
+    )]
     #[arg(long)]
     pub archive: String,
-    /// Absolute host path of the colima state dir to restore into (default
-    /// `$HOME/.colima`). Must resolve, symlinks included, inside
-    /// `$HOME/.colima`.
+    #[orca(
+        description = "Absolute host path of the colima state dir to restore into (default `$HOME/.colima`). Must resolve, symlinks included, inside `$HOME/.colima`."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub state_path: Option<String>,
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -447,25 +441,21 @@ pub struct DockerRestoreArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DockerRestoreOutput {
-    /// true: nothing was changed.
+    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
     pub restored: bool,
-    /// Resolved host path the state is (or would be) restored into.
+    #[orca(description = "Resolved host path the state is (or would be) restored into.")]
     pub state_path: String,
-    /// The replaced state dir, when it could not be removed after the swap.
+    #[orca(description = "The replaced state dir, when it could not be removed after the swap.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leftover: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how_to_execute: Option<String>,
 }
 
-/// **Restore the engine's persistent state** from a `.tar.gz` produced by
-/// `docker.backup`, unpacking it into the colima/lima profile dir (or a supplied
-/// state path inside it). Pair with `docker.install` to rebuild a host from a
-/// backup. An archive with any entry that could land outside the state dir is
-/// refused, as is a state dir already holding a symlink that leaves it.
-/// With `dry_run`, returns what would run and changes nothing.
 #[orca_tool(
+    id = "01a263f2-a830-70b0-acf7-4accca0d86be",
+    description = "**Restore the engine's persistent state** from a `.tar.gz` produced by `docker.backup`, unpacking it into the colima/lima profile dir (or a supplied state path inside it). Pair with `docker.install` to rebuild a host from a backup. An archive with any entry that could land outside the state dir is refused, as is a state dir already holding a symlink that leaves it. With `dry_run`, returns what would run and changes nothing.",
     domain = "docker",
     verb = "restore",
     local_only = true,

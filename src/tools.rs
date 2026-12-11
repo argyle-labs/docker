@@ -46,9 +46,10 @@ const CREATE_TOOL: &str = "docker.create";
 const UPDATE_TOOL: &str = "docker.update";
 const DELETE_TOOL: &str = "docker.delete";
 
-/// A registered runtime as stored: the shared `endpoints` row joined with its
-/// `runtime_settings` row.
 #[orca_struct]
+#[orca(
+    description = "A registered runtime as stored: the shared `endpoints` row joined with its `runtime_settings` row."
+)]
 #[serde(rename_all = "camelCase")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Runtime {
@@ -59,19 +60,22 @@ pub struct Runtime {
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// Directory managed stacks must live under; absent means the default
-    /// (`/opt/stacks`) applies unless another runtime sets one.
+    #[orca(
+        description = "Directory managed stacks must live under; absent means the default (`/opt/stacks`) applies unless another runtime sets one."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stacks_root: Option<String>,
-    /// Host directories deployed workloads may bind-mount from; empty means
-    /// the stacks root only.
+    #[orca(
+        description = "Host directories deployed workloads may bind-mount from; empty means the stacks root only."
+    )]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub data_roots: Vec<String>,
-    /// Directories outside the stacks roots whose labelled compose projects
-    /// may be discovered; empty means the stacks roots only.
+    #[orca(
+        description = "Directories outside the stacks roots whose labelled compose projects may be discovered; empty means the stacks roots only."
+    )]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub discovery_roots: Vec<String>,
-    /// Image registries deployed workloads may pull from; empty allows any.
+    #[orca(description = "Image registries deployed workloads may pull from; empty allows any.")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registries: Vec<String>,
     pub routes: Routes,
@@ -377,12 +381,13 @@ pub(crate) fn validate_discovery_roots(roots: &[String]) -> Result<()> {
 #[orca_struct(args)]
 #[serde(rename_all = "camelCase")]
 pub struct DockerListArgs {
-    /// Max runtimes to return this page (clamped to [1, 200]; default 50).
+    #[orca(description = "Max runtimes to return this page (clamped to [1, 200]; default 50).")]
     #[arg(long)]
     #[serde(default)]
     pub limit: Option<u32>,
-    /// Opaque cursor from a previous page's `nextCursor`. Omit for the first
-    /// page.
+    #[orca(
+        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub cursor: Option<String>,
@@ -393,19 +398,25 @@ pub struct DockerListArgs {
 #[derive(Debug)]
 pub struct DockerListOutput {
     pub endpoints: Vec<Runtime>,
-    /// Opaque cursor for the next page, or absent on the last page.
+    #[orca(description = "Opaque cursor for the next page, or absent on the last page.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
-    /// Total runtimes across all pages.
+    #[orca(description = "Total runtimes across all pages.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
-    /// Live compose projects whose working dir lies outside every stacks root.
+    #[orca(
+        description = "Live compose projects whose working dir lies outside every stacks root."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stacks_root_drift: Option<crate::stacks_root_drift::StacksRootDrift>,
 }
 
-/// List registered docker runtimes.
-#[orca_tool(domain = "docker", verb = "list")]
+#[orca_tool(
+    id = "01a263f2-a823-7f9f-b2e7-19e2471e9c23",
+    domain = "docker",
+    verb = "list",
+    description = "List registered docker runtimes."
+)]
 async fn docker_list(args: DockerListArgs, _ctx: &ToolCtx) -> Result<DockerListOutput> {
     let params = plugin_toolkit::contract::paging::PageParams {
         limit: args.limit,
@@ -431,14 +442,19 @@ pub struct DockerDetailArgs {
 #[derive(Debug)]
 pub struct DockerDetailOutput {
     pub endpoint: Runtime,
-    /// Live compose projects whose working dir lies outside this runtime's
-    /// stacks root.
+    #[orca(
+        description = "Live compose projects whose working dir lies outside this runtime's stacks root."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stacks_root_drift: Option<crate::stacks_root_drift::StacksRootDrift>,
 }
 
-/// Detail for a single docker runtime.
-#[orca_tool(domain = "docker", verb = "detail")]
+#[orca_tool(
+    id = "01a263f2-a823-73ef-be63-33324cb88e15",
+    domain = "docker",
+    verb = "detail",
+    description = "Detail for a single docker runtime."
+)]
 async fn docker_detail(args: DockerDetailArgs, _ctx: &ToolCtx) -> Result<DockerDetailOutput> {
     let endpoint = runtime(&args.name)?
         .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("docker", &args.name))?;
@@ -470,27 +486,31 @@ pub struct DockerCreateArgs {
     #[arg(long)]
     #[serde(default)]
     pub url: Option<String>,
-    /// Absolute directory managed stacks must live under (default
-    /// `/opt/stacks`).
+    #[orca(
+        description = "Absolute directory managed stacks must live under (default `/opt/stacks`)."
+    )]
     #[arg(long)]
     #[serde(default, alias = "stacks_root")]
     pub stacks_root: Option<String>,
-    /// Host directory deployed workloads may bind-mount from. Repeatable.
+    #[orca(description = "Host directory deployed workloads may bind-mount from. Repeatable.")]
     #[arg(long = "data-root", action = plugin_toolkit::clap::ArgAction::Append)]
     #[serde(default, alias = "data_roots")]
     pub data_roots: Vec<String>,
-    /// Directory outside the stacks roots whose labelled compose projects
-    /// may be discovered. Repeatable; none means the stacks roots only.
+    #[orca(
+        description = "Directory outside the stacks roots whose labelled compose projects may be discovered. Repeatable; none means the stacks roots only."
+    )]
     #[arg(long = "discovery-root", action = plugin_toolkit::clap::ArgAction::Append)]
     #[serde(default, alias = "discovery_roots")]
     pub discovery_roots: Vec<String>,
-    /// Image registry deployed workloads may pull from (e.g. `docker.io`,
-    /// `ghcr.io`). Repeatable; none allows any.
+    #[orca(
+        description = "Image registry deployed workloads may pull from (e.g. `docker.io`, `ghcr.io`). Repeatable; none allows any."
+    )]
     #[arg(long = "registry", action = plugin_toolkit::clap::ArgAction::Append)]
     #[serde(default)]
     pub registries: Vec<String>,
-    /// Reachable path(s), tried in order. Repeatable: `--route kind=url`
-    /// or a JSON object. e.g. `--route lan=http://10.0.0.5:8989`.
+    #[orca(
+        description = "Reachable path(s), tried in order. Repeatable: `--route kind=url` or a JSON object. e.g. `--route lan=http://10.0.0.5:8989`."
+    )]
     #[arg(
         long = "route",
         value_parser = plugin_toolkit::route::parse_route,
@@ -498,7 +518,7 @@ pub struct DockerCreateArgs {
     )]
     #[serde(default)]
     pub routes: Vec<Route>,
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -508,19 +528,19 @@ pub struct DockerCreateArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DockerCreateOutput {
-    /// true: nothing was changed.
+    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
-    /// Dry run: what would be stored. Execute: what was read back after the
-    /// write.
+    #[orca(
+        description = "Dry run: what would be stored. Execute: what was read back after the write."
+    )]
     pub endpoint: Runtime,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how_to_execute: Option<String>,
 }
 
-/// [MUTATES STATE] Register a new docker runtime. Errors if `name` is already
-/// taken. With `dry_run`, returns what would be registered and changes
-/// nothing.
 #[orca_tool(
+    id = "01a263f2-a823-7ad3-9371-00d72ca74f02",
+    description = "[MUTATES STATE] Register a new docker runtime. Errors if `name` is already taken. With `dry_run`, returns what would be registered and changes nothing.",
     domain = "docker",
     verb = "create",
     role = "admin",
@@ -596,26 +616,29 @@ pub struct DockerUpdateArgs {
     #[arg(long)]
     #[serde(default)]
     pub url: Option<String>,
-    /// Absolute directory managed stacks must live under.
+    #[orca(description = "Absolute directory managed stacks must live under.")]
     #[arg(long)]
     #[serde(default, alias = "stacks_root")]
     pub stacks_root: Option<String>,
-    /// Host directory deployed workloads may bind-mount from. Repeatable.
+    #[orca(description = "Host directory deployed workloads may bind-mount from. Repeatable.")]
     #[arg(long = "data-root", action = plugin_toolkit::clap::ArgAction::Append)]
     #[serde(default, alias = "data_roots")]
     pub data_roots: Vec<String>,
-    /// Directory outside the stacks roots whose labelled compose projects
-    /// may be discovered. Repeatable; none means the stacks roots only.
+    #[orca(
+        description = "Directory outside the stacks roots whose labelled compose projects may be discovered. Repeatable; none means the stacks roots only."
+    )]
     #[arg(long = "discovery-root", action = plugin_toolkit::clap::ArgAction::Append)]
     #[serde(default, alias = "discovery_roots")]
     pub discovery_roots: Vec<String>,
-    /// Image registry deployed workloads may pull from (e.g. `docker.io`,
-    /// `ghcr.io`). Repeatable; none allows any.
+    #[orca(
+        description = "Image registry deployed workloads may pull from (e.g. `docker.io`, `ghcr.io`). Repeatable; none allows any."
+    )]
     #[arg(long = "registry", action = plugin_toolkit::clap::ArgAction::Append)]
     #[serde(default)]
     pub registries: Vec<String>,
-    /// Replace the reachable-path set. Repeatable: `--route kind=url`
-    /// or a JSON object. Omit to leave routes unchanged.
+    #[orca(
+        description = "Replace the reachable-path set. Repeatable: `--route kind=url` or a JSON object. Omit to leave routes unchanged."
+    )]
     #[arg(
         long = "route",
         value_parser = plugin_toolkit::route::parse_route,
@@ -626,7 +649,7 @@ pub struct DockerUpdateArgs {
     #[arg(long)]
     #[serde(default)]
     pub enabled: Option<bool>,
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -636,20 +659,20 @@ pub struct DockerUpdateArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DockerUpdateOutput {
-    /// true: nothing was changed.
+    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
-    /// Dry run: the patched runtime. Execute: what was read back after the
-    /// write.
+    #[orca(
+        description = "Dry run: the patched runtime. Execute: what was read back after the write."
+    )]
     pub endpoint: Runtime,
     pub applied: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how_to_execute: Option<String>,
 }
 
-/// [MUTATES STATE] Modify an existing docker runtime. PATCH semantics — must
-/// already exist. With `dry_run`, returns the patched runtime and changes
-/// nothing.
 #[orca_tool(
+    id = "01a263f2-a823-7677-b061-2c237d533e02",
+    description = "[MUTATES STATE] Modify an existing docker runtime. PATCH semantics — must already exist. With `dry_run`, returns the patched runtime and changes nothing.",
     domain = "docker",
     verb = "update",
     role = "admin",
@@ -740,7 +763,7 @@ pub(crate) async fn docker_update(
 pub struct DockerDeleteArgs {
     #[arg(long)]
     pub name: String,
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -750,17 +773,18 @@ pub struct DockerDeleteArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DockerDeleteOutput {
-    /// true: nothing was changed.
+    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
     pub name: String,
-    /// Dry run: whether a runtime would be removed. Execute: whether one was.
+    #[orca(description = "Dry run: whether a runtime would be removed. Execute: whether one was.")]
     pub changed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how_to_execute: Option<String>,
 }
 
-/// [MUTATES STATE] Remove a registered docker runtime. Idempotent. With `dry_run`, reports whether it exists and changes nothing.
 #[orca_tool(
+    id = "01a263f2-a823-7f93-8659-fc9af1f3e5b0",
+    description = "[MUTATES STATE] Remove a registered docker runtime. Idempotent. With `dry_run`, reports whether it exists and changes nothing.",
     domain = "docker",
     verb = "delete",
     role = "admin",

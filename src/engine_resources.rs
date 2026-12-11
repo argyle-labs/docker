@@ -11,9 +11,9 @@ use plugin_toolkit::prelude::*;
 #[serde(rename_all = "camelCase")]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EngineResources {
-    /// Sorted.
+    #[orca(description = "Sorted.")]
     pub volumes: Vec<String>,
-    /// Sorted, built-in networks included.
+    #[orca(description = "Sorted, built-in networks included.")]
     pub networks: Vec<String>,
 }
 
@@ -48,10 +48,9 @@ pub async fn collect(docker: &Docker) -> Result<EngineResources> {
 #[orca_struct(args)]
 pub struct DockerEngineResourcesArgs {}
 
-/// **Every volume and network name on this docker engine.** Lets another
-/// plugin (dockge's ownership labeller) check what exists before labelling
-/// compose resources. Read-only; admin.
 #[orca_tool(
+    id = "01a263f2-a822-7bce-9955-81ebcf613094",
+    description = "**Every volume and network name on this docker engine.** Lets another plugin (dockge's ownership labeller) check what exists before labelling compose resources. Read-only; admin.",
     domain = "docker",
     verb = "engine_resources",
     role = "admin",

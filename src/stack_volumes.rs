@@ -80,7 +80,7 @@ pub enum VolumeKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VolumeEntry {
     pub name: String,
-    /// The compose key (`com.docker.compose.volume`).
+    #[orca(description = "The compose key (`com.docker.compose.volume`).")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     pub driver: String,
@@ -89,19 +89,20 @@ pub struct VolumeEntry {
     pub kind: VolumeKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Running containers that mount it at export; its archive may then not
-    /// be a consistent snapshot.
+    #[orca(
+        description = "Running containers that mount it at export; its archive may then not be a consistent snapshot."
+    )]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running: Vec<String>,
-    /// Archive file name, beside the manifest.
+    #[orca(description = "Archive file name, beside the manifest.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
-    /// Archive size in bytes.
+    #[orca(description = "Archive size in bytes.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
-    /// Why a data volume could not be exported.
+    #[orca(description = "Why a data volume could not be exported.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }
@@ -422,24 +423,27 @@ fn valid_stack(stack: &str) -> Result<()> {
 
 #[orca_struct(args)]
 pub struct DockerStackVolumesExportArgs {
-    /// Compose project name.
+    #[orca(description = "Compose project name.")]
     #[arg(long)]
     pub stack: String,
-    /// Absolute dir inside the daemon's backup roots; the export goes in a
-    /// fresh `<stack>-volumes-<stamp>-<ms>` dir under it.
+    #[orca(
+        description = "Absolute dir inside the daemon's backup roots; the export goes in a fresh `<stack>-volumes-<stamp>-<ms>` dir under it."
+    )]
     #[arg(long)]
     pub destination: String,
-    /// Volume names to copy even though only cache images mount them.
-    /// Comma-separated on the CLI.
+    #[orca(
+        description = "Volume names to copy even though only cache images mount them. Comma-separated on the CLI."
+    )]
     #[arg(long, value_delimiter = ',')]
     #[serde(default)]
     pub include: Vec<String>,
-    /// Export data volumes that running containers mount. Their archives may
-    /// not be consistent; each records the containers in `running`.
+    #[orca(
+        description = "Export data volumes that running containers mount. Their archives may not be consistent; each records the containers in `running`."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub allow_running: bool,
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -453,14 +457,16 @@ pub struct StackVolumesExportOutput {
     pub stack: String,
     pub volumes: Vec<VolumeEntry>,
     pub skipped: Vec<Skipped>,
-    /// `true` when every data volume was exported.
+    #[orca(description = "`true` when every data volume was exported.")]
     pub complete: bool,
-    /// Dry run only, when a data volume would be copied: whether the helper
-    /// image is already on this host (execute pulls it otherwise).
+    #[orca(
+        description = "Dry run only, when a data volume would be copied: whether the helper image is already on this host (execute pulls it otherwise)."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper_image_present: Option<bool>,
-    /// Pass with [`Self::manifest_sha256`] to `docker.stack_volumes_import`
-    /// on the target.
+    #[orca(
+        description = "Pass with [`Self::manifest_sha256`] to `docker.stack_volumes_import` on the target."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -577,13 +583,9 @@ pub async fn export(
     Ok(out)
 }
 
-/// **Export a stack's named volumes for a move** (source host): each data
-/// volume to a gzip tar, read through the Engine API, plus a manifest with
-/// every volume's labels, driver options, archive sha256 and size. Refused
-/// while running containers mount a data volume unless `allowRunning`.
-/// Anonymous volumes, cache-only volumes (redis, valkey, memcached, …) and
-/// volumes another project owns are skipped and listed with the reason.
 #[orca_tool(
+    id = "01a263f2-a82e-7e5b-9f79-da290ffc4d27",
+    description = "**Export a stack's named volumes for a move** (source host): each data volume to a gzip tar, read through the Engine API, plus a manifest with every volume's labels, driver options, archive sha256 and size. Refused while running containers mount a data volume unless `allowRunning`. Anonymous volumes, cache-only volumes (redis, valkey, memcached, …) and volumes another project owns are skipped and listed with the reason.",
     domain = "docker",
     verb = "stack_volumes_export",
     role = "admin",
@@ -796,30 +798,33 @@ pub struct StackVolumesImportOutput {
     pub restored: Vec<String>,
     pub skipped: Vec<Skipped>,
     pub findings: Vec<ImportFinding>,
-    /// Dry run only.
+    #[orca(description = "Dry run only.")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan: Vec<PlannedVolume>,
-    /// Dry run only, when a volume would be restored: whether the helper
-    /// image is already on this host (execute pulls it otherwise).
+    #[orca(
+        description = "Dry run only, when a volume would be restored: whether the helper image is already on this host (execute pulls it otherwise)."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper_image_present: Option<bool>,
 }
 
 #[orca_struct(args)]
 pub struct DockerStackVolumesImportArgs {
-    /// Absolute path of the `manifest.json` from `docker.stack_volumes_export`,
-    /// inside the daemon's backup roots, its archives beside it.
+    #[orca(
+        description = "Absolute path of the `manifest.json` from `docker.stack_volumes_export`, inside the daemon's backup roots, its archives beside it."
+    )]
     #[arg(long)]
     pub manifest: String,
-    /// The export's `manifestSha256`.
+    #[orca(description = "The export's `manifestSha256`.")]
     #[arg(long)]
     pub manifest_sha256: String,
-    /// Replace an existing volume that already holds data: it is removed and
-    /// recreated empty before the restore.
+    #[orca(
+        description = "Replace an existing volume that already holds data: it is removed and recreated empty before the restore."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub force: bool,
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -1448,16 +1453,9 @@ pub async fn import(
     Ok(out)
 }
 
-/// **Import a moved stack's named volumes** (target host) from a
-/// `docker.stack_volumes_export`: checks the manifest's sha256 and every
-/// archive's sum and entries before anything is created, then creates each
-/// volume with the source's labels and driver options and restores its data
-/// through the Engine API. A volume a running container mounts is refused;
-/// an existing volume that holds data is refused unless `force`, which
-/// removes and recreates it empty first. Skipped volumes are listed with the
-/// reason. Keep the stack down for the whole import: a container that starts
-/// on a volume between the last check and its upload is not seen.
 #[orca_tool(
+    id = "01a263f2-a82e-7efd-9740-4ee61743b15e",
+    description = "**Import a moved stack's named volumes** (target host) from a `docker.stack_volumes_export`: checks the manifest's sha256 and every archive's sum and entries before anything is created, then creates each volume with the source's labels and driver options and restores its data through the Engine API. A volume a running container mounts is refused; an existing volume that holds data is refused unless `force`, which removes and recreates it empty first. Skipped volumes are listed with the reason. Keep the stack down for the whole import: a container that starts on a volume between the last check and its upload is not seen.",
     domain = "docker",
     verb = "stack_volumes_import",
     role = "admin",

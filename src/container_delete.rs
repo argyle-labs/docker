@@ -11,14 +11,14 @@ const TOOL: &str = "docker.container_delete";
 
 #[orca_struct(args)]
 pub struct DockerContainerDeleteArgs {
-    /// Container name (as `docker ps` shows it, without the leading `/`).
+    #[orca(description = "Container name (as `docker ps` shows it, without the leading `/`).")]
     #[arg(long)]
     pub name: String,
-    /// Stop and remove a running container.
+    #[orca(description = "Stop and remove a running container.")]
     #[arg(long)]
     #[serde(default)]
     pub force: bool,
-    /// Return what would be removed and change nothing. Omitted, applies.
+    #[orca(description = "Return what would be removed and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -116,10 +116,9 @@ pub async fn apply(
     Ok(out)
 }
 
-/// **Remove a container** by name. Refuses a running container unless
-/// `force`; anonymous volumes are kept. `dryRun` reports the container that
-/// would be removed.
 #[orca_tool(
+    id = "01a263f2-a829-72df-aa94-14749a0b7a44",
+    description = "**Remove a container** by name. Refuses a running container unless `force`; anonymous volumes are kept. `dryRun` reports the container that would be removed.",
     domain = "docker",
     verb = "container_delete",
     role = "admin",

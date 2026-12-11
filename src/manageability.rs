@@ -29,11 +29,12 @@ const EXEC_PROBES: &[&[&str]] = &[&["sh", "-c", ":"], &["true"]];
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ContainerContract {
     pub container: String,
-    /// Compose project or `orca.stack`, when present.
+    #[orca(description = "Compose project or `orca.stack`, when present.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
-    /// Unmet parts of the contract: `healthcheck`, `provenance`, `tz`, and
-    /// with `execProbe`, `exec`.
+    #[orca(
+        description = "Unmet parts of the contract: `healthcheck`, `provenance`, `tz`, and with `execProbe`, `exec`."
+    )]
     pub gaps: Vec<String>,
 }
 
@@ -99,11 +100,12 @@ pub fn judge(c: &ContainerInspectResponse) -> ContainerContract {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ManageabilityAudit {
-    /// Containers with at least one gap.
+    #[orca(description = "Containers with at least one gap.")]
     pub failing: Vec<ContainerContract>,
     pub checked: usize,
-    /// Containers whose exec probe did not finish within the call's budget;
-    /// their other gaps are still in `failing`. Re-run to probe them.
+    #[orca(
+        description = "Containers whose exec probe did not finish within the call's budget; their other gaps are still in `failing`. Re-run to probe them."
+    )]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unprobed: Vec<String>,
 }
@@ -220,22 +222,17 @@ async fn probe_all(
 
 #[orca_struct(args)]
 pub struct DockerManageabilityAuditArgs {
-    /// Also run a no-op (`sh -c :`, else `true`) inside each container to
-    /// prove orca can enter it.
+    #[orca(
+        description = "Also run a no-op (`sh -c :`, else `true`) inside each container to prove orca can enter it."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub exec_probe: bool,
 }
 
-/// **Audit the container manageability contract**: every running container
-/// must declare a healthcheck (its own or its image's), carry compose or
-/// `orca.stack` provenance, and pin its timezone (`TZ` or an
-/// `/etc/localtime` bind). With `exec_probe`, also proves an exec path by
-/// running a no-op inside each, concurrently within a 25 s budget; containers
-/// not probed in time are listed in `unprobed`. Lists containers with gaps.
-/// Changes nothing; `execProbe` only starts a short-lived process in each
-/// container. Admin.
 #[orca_tool(
+    id = "01a263f2-a832-74c1-ac00-602ee48ae365",
+    description = "**Audit the container manageability contract**: every running container must declare a healthcheck (its own or its image's), carry compose or `orca.stack` provenance, and pin its timezone (`TZ` or an `/etc/localtime` bind). With `exec_probe`, also proves an exec path by running a no-op inside each, concurrently within a 25 s budget; containers not probed in time are listed in `unprobed`. Lists containers with gaps. Changes nothing; `execProbe` only starts a short-lived process in each container. Admin.",
     domain = "docker",
     verb = "manageability_audit",
     role = "admin",

@@ -51,11 +51,11 @@ pub fn volume_owner(v: &Volume, mounts: &HashMap<String, String>) -> Option<Stri
     label_owner(&v.labels).or_else(|| mounts.get(&v.name).cloned())
 }
 
-/// Unlabeled resources attributed to one owner.
 #[orca_struct]
+#[orca(description = "Unlabeled resources attributed to one owner.")]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerGroup {
-    /// Compose project or `orca.stack`, or `(unknown)`.
+    #[orca(description = "Compose project or `orca.stack`, or `(unknown)`.")]
     pub owner: String,
     pub containers: Vec<String>,
     pub volumes: Vec<String>,
@@ -66,7 +66,7 @@ pub struct OwnerGroup {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LabelAudit {
     pub groups: Vec<OwnerGroup>,
-    /// Unlabeled resources across all groups.
+    #[orca(description = "Unlabeled resources across all groups.")]
     pub total: usize,
 }
 
@@ -183,11 +183,9 @@ pub async fn collect(docker: &Docker) -> Result<LabelAudit> {
 #[orca_struct(args)]
 pub struct DockerLabelAuditArgs {}
 
-/// **Audit ownership labels**: every container, volume and network on this
-/// host without `orca.managed`, grouped by inferred owner (`orca.stack` or
-/// the compose project label, else the container that mounts or attaches
-/// it). Read-only; admin, since it inventories every resource on the host.
 #[orca_tool(
+    id = "01a263f2-a82f-7779-8b49-482153169adb",
+    description = "**Audit ownership labels**: every container, volume and network on this host without `orca.managed`, grouped by inferred owner (`orca.stack` or the compose project label, else the container that mounts or attaches it). Read-only; admin, since it inventories every resource on the host.",
     domain = "docker",
     verb = "label_audit",
     role = "admin",

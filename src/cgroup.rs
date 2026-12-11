@@ -26,15 +26,15 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 pub struct CgroupAssessment {
     pub in_lxc: bool,
     pub cgroup_v2: bool,
-    /// `openrc`, `systemd` or `other`.
+    #[orca(description = "`openrc`, `systemd` or `other`.")]
     pub init: String,
-    /// Processes in the root cgroup; any blocks delegation.
+    #[orca(description = "Processes in the root cgroup; any blocks delegation.")]
     pub root_procs: usize,
     pub controllers: Vec<String>,
     pub delegated: Vec<String>,
-    /// Available controllers not yet in `cgroup.subtree_control`.
+    #[orca(description = "Available controllers not yet in `cgroup.subtree_control`.")]
     pub missing: Vec<String>,
-    /// Hard `RLIMIT_NOFILE` of this process, the ceiling for docker's ulimit.
+    #[orca(description = "Hard `RLIMIT_NOFILE` of this process, the ceiling for docker's ulimit.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nofile_hard: Option<u64>,
     pub needs_delegation: bool,
@@ -102,8 +102,9 @@ pub fn assess(root: &Path) -> CgroupAssessment {
 
 #[orca_struct(args)]
 pub struct DockerHostProbeArgs {
-    /// Only read files and `docker info`. Omitted, also pulls
-    /// `debian:stable-slim` if absent and runs a throwaway limited container.
+    #[orca(
+        description = "Only read files and `docker info`. Omitted, also pulls `debian:stable-slim` if absent and runs a throwaway limited container."
+    )]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -115,13 +116,13 @@ pub struct DockerHostProbeArgs {
 pub struct DockerHostProbeOutput {
     pub healthy: bool,
     pub cgroup: CgroupAssessment,
-    /// `docker info` warned about swap limits (`None`: docker unreachable).
+    #[orca(description = "`docker info` warned about swap limits (`None`: docker unreachable).")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swap_limit_warning: Option<bool>,
-    /// `memory.max` read inside the limited container (when executing).
+    #[orca(description = "`memory.max` read inside the limited container (when executing).")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_readback: Option<String>,
-    /// Why the limited container did not run (when executing).
+    #[orca(description = "Why the limited container did not run (when executing).")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_error: Option<String>,
     pub problems: Vec<String>,
@@ -176,12 +177,9 @@ async fn docker_stdout(args: &[&str]) -> std::result::Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// **Probe whether this docker host can enforce container limits**: cgroup v2
-/// delegation inside an LXC, and `docker info`'s swap-limit warning, then
-/// pulls a small image if absent and creates and runs a throwaway limited
-/// container, reading its memory limit back. With `dry_run`, only reads; use
-/// that as a health check.
 #[orca_tool(
+    id = "01a263f2-a828-79c3-a751-6af2ceb9b427",
+    description = "**Probe whether this docker host can enforce container limits**: cgroup v2 delegation inside an LXC, and `docker info`'s swap-limit warning, then pulls a small image if absent and creates and runs a throwaway limited container, reading its memory limit back. With `dry_run`, only reads; use that as a health check.",
     domain = "docker",
     verb = "host_probe",
     local_only = true,
@@ -304,7 +302,7 @@ pub(crate) fn write_files(root: &Path, a: &CgroupAssessment) -> Result<()> {
 
 #[orca_struct(args)]
 pub struct DockerHostPrepareArgs {
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -314,26 +312,21 @@ pub struct DockerHostPrepareArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DockerHostPrepareOutput {
-    /// true: nothing was changed.
+    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
     pub cgroup: CgroupAssessment,
     pub plan: Vec<String>,
-    /// Why nothing is planned on a host that still needs delegation.
+    #[orca(description = "Why nothing is planned on a host that still needs delegation.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// Assessment after applying (when executing).
+    #[orca(description = "Assessment after applying (when executing).")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<CgroupAssessment>,
 }
 
-/// **Prepare this docker host to enforce container limits.** Inside an LXC
-/// on cgroup v2 with OpenRC, installs and starts a boot service that moves
-/// every process in the root cgroup (init, gettys, anything else running
-/// there) into `/init.scope`, then delegates every controller,
-/// and caps docker's `DOCKER_ULIMIT` at the CT's hard open-files limit.
-/// dockerd is not restarted: the ulimit applies on its next start. Verify
-/// with `docker.host_probe`. With `dry_run`, returns the plan.
 #[orca_tool(
+    id = "01a263f2-a828-7bcc-bba0-8cde4e905293",
+    description = "**Prepare this docker host to enforce container limits.** Inside an LXC on cgroup v2 with OpenRC, installs and starts a boot service that moves every process in the root cgroup (init, gettys, anything else running there) into `/init.scope`, then delegates every controller, and caps docker's `DOCKER_ULIMIT` at the CT's hard open-files limit. dockerd is not restarted: the ulimit applies on its next start. Verify with `docker.host_probe`. With `dry_run`, returns the plan.",
     domain = "docker",
     verb = "host_prepare",
     local_only = true,
