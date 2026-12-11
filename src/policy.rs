@@ -36,7 +36,7 @@ use plugin_toolkit::serde_json::{self, Value};
 use crate::compose::{self, Compose};
 use crate::image_ref::ImageRef;
 use crate::stacks::{self, StackDir, StackRow};
-use crate::{container_delete, engine_state, execute, fsat, ownership};
+use crate::{container_delete, container_inspect, engine_state, execute, fsat, ownership};
 
 pub const ALLOW_PRIVILEGED: &str = "privileged";
 pub const ALLOW_PID_HOST: &str = "pid:host";
@@ -2612,7 +2612,7 @@ async fn stack_adopt_container(
     docker: &bollard::Docker,
     admin: execute::Admin,
 ) -> Result<DockerStackAdoptContainerOutput> {
-    let name = container_delete::parse_name(&args.container)?;
+    let name = container_inspect::parse_name(&args.container)?;
     let (dir, file, path) = free_stack_dir(&args.dir)?;
     stacks::check_dir_free(&name, &dir)?;
 
@@ -2659,7 +2659,7 @@ async fn stack_adopt_container(
         write_and_register(&name, &args.compose_yaml, &dir, &file, docker, admin).await?;
 
     let delete_args = container_delete::DockerContainerDeleteArgs {
-        name: name.clone(),
+        id: before.id.clone().unwrap_or_default(),
         force: true,
         dry_run: false,
     };
