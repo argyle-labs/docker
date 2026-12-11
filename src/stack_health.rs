@@ -44,7 +44,7 @@ pub struct ContainerReadiness {
     pub service: String,
     pub container: String,
     pub readiness: Readiness,
-    /// Engine state, and health status when a healthcheck is declared.
+    #[orca(description = "Engine state, and health status when a healthcheck is declared.")]
     pub detail: String,
 }
 
@@ -53,9 +53,9 @@ pub struct ContainerReadiness {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StackHealth {
     pub stack: String,
-    /// Every container is `ready` or `done` (and there is at least one).
+    #[orca(description = "Every container is `ready` or `done` (and there is at least one).")]
     pub ready: bool,
-    /// Milliseconds from the call until `ready`, or until the timeout.
+    #[orca(description = "Milliseconds from the call until `ready`, or until the timeout.")]
     pub waited_ms: u64,
     pub containers: Vec<ContainerReadiness>,
 }
@@ -166,22 +166,20 @@ pub async fn wait(docker: &Docker, stack: &str, timeout: Duration) -> Result<Sta
 
 #[orca_struct(args)]
 pub struct DockerStackWaitHealthyArgs {
-    /// Compose project name.
+    #[orca(description = "Compose project name.")]
     #[arg(long)]
     pub stack: String,
-    /// Give up after this many seconds (default and maximum 25, under orca's
-    /// plugin call timeout; 0 counts as 1). To wait longer, call again while `ready` is false.
+    #[orca(
+        description = "Give up after this many seconds (default and maximum 25, under orca's plugin call timeout; 0 counts as 1). To wait longer, call again while `ready` is false."
+    )]
     #[arg(long)]
     #[serde(default, rename = "timeoutSecs", alias = "timeout_secs")]
     pub timeout_secs: Option<u64>,
 }
 
-/// **Wait for a stack to come up healthy**: polls every container of the
-/// compose project until all are running and passing their healthcheck (or
-/// declare none), or the timeout (at most 25 s) passes. One-shot containers
-/// that exited 0 count as done. Reports each container's readiness and the
-/// time waited; re-poll while `ready` is false to wait longer. Read-only.
 #[orca_tool(
+    id = "01a263f2-a832-7433-9534-9bc7161806b1",
+    description = "**Wait for a stack to come up healthy**: polls every container of the compose project until all are running and passing their healthcheck (or declare none), or the timeout (at most 25 s) passes. One-shot containers that exited 0 count as done. Reports each container's readiness and the time waited; re-poll while `ready` is false to wait longer. Read-only.",
     domain = "docker",
     verb = "stack_wait_healthy",
     role = "admin",

@@ -15,6 +15,7 @@
 
 use std::sync::OnceLock;
 
+use plugin_toolkit::abi::{ColumnDef, TableDef};
 use plugin_toolkit::contract::BoxFuture;
 use plugin_toolkit::contract::diagnostics::{
     DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome,
@@ -115,21 +116,92 @@ impl DiagnosticsProvider for DockerDiagnostics {
 /// `docker.runtime_settings`, each runtime's socket, host, url,
 /// `stacks_root` and `data_roots` keyed by runtime name.
 pub fn schema_json() -> String {
-    r#"{"namespace":"docker","tables":[{"table":"stacks","columns":[{"name":"name","sql_type":"TEXT","not_null":true,"primary_key":true},{"name":"dir","sql_type":"TEXT","not_null":true},{"name":"file","sql_type":"TEXT","not_null":true},{"name":"enabled","sql_type":"INTEGER","not_null":true,"default":"1"},{"name":"allow","sql_type":"TEXT"},{"name":"files","sql_type":"TEXT"},{"name":"env_files","sql_type":"TEXT"},{"name":"project","sql_type":"TEXT"}]},{"table":"volume_policies","columns":[{"name":"id","sql_type":"TEXT","not_null":true,"primary_key":true},{"name":"stack","sql_type":"TEXT","not_null":true},{"name":"volume","sql_type":"TEXT","not_null":true},{"name":"strategy","sql_type":"TEXT","not_null":true},{"name":"service","sql_type":"TEXT"},{"name":"command","sql_type":"TEXT"}]},{"table":"runtime_settings","columns":[{"name":"name","sql_type":"TEXT","not_null":true,"primary_key":true},{"name":"socket_path","sql_type":"TEXT"},{"name":"host","sql_type":"TEXT"},{"name":"url","sql_type":"TEXT"},{"name":"stacks_root","sql_type":"TEXT"},{"name":"data_roots","sql_type":"TEXT"},{"name":"discovery_roots","sql_type":"TEXT"},{"name":"registries","sql_type":"TEXT"}]}]}"#.to_string()
+    plugin_toolkit::backend_def::schemas_json(
+        "docker",
+        vec![
+            table(
+                "stacks",
+                vec![
+                    key("name"),
+                    required("dir"),
+                    required("file"),
+                    ColumnDef {
+                        default: Some("1".to_string()),
+                        ..column("enabled", "INTEGER", true)
+                    },
+                    text("allow"),
+                    text("files"),
+                    text("env_files"),
+                    text("project"),
+                ],
+            ),
+            table(
+                "volume_policies",
+                vec![
+                    key("id"),
+                    required("stack"),
+                    required("volume"),
+                    required("strategy"),
+                    text("service"),
+                    text("command"),
+                ],
+            ),
+            table(
+                "runtime_settings",
+                vec![
+                    key("name"),
+                    text("socket_path"),
+                    text("host"),
+                    text("url"),
+                    text("stacks_root"),
+                    text("data_roots"),
+                    text("discovery_roots"),
+                    text("registries"),
+                ],
+            ),
+        ],
+    )
+}
+
+fn table(name: &str, columns: Vec<ColumnDef>) -> TableDef {
+    TableDef {
+        table: name.to_string(),
+        columns,
+        indexes: Vec::new(),
+    }
+}
+
+fn column(name: &str, sql_type: &str, not_null: bool) -> ColumnDef {
+    ColumnDef {
+        name: name.to_string(),
+        sql_type: sql_type.to_string(),
+        not_null,
+        ..ColumnDef::default()
+    }
+}
+
+fn key(name: &str) -> ColumnDef {
+    ColumnDef {
+        primary_key: true,
+        ..column(name, "TEXT", true)
+    }
+}
+
+fn required(name: &str) -> ColumnDef {
+    column(name, "TEXT", true)
+}
+
+fn text(name: &str) -> ColumnDef {
+    column(name, "TEXT", false)
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn schema_declares_every_table() {
-        let v: plugin_toolkit::serde_json::Value =
+        let decl: plugin_toolkit::abi::SchemaDecl =
             plugin_toolkit::serde_json::from_str(&super::schema_json()).unwrap();
-        let tables: Vec<_> = v["tables"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["table"].as_str().unwrap())
-            .collect();
+        let tables: Vec<_> = decl.tables.iter().map(|t| t.table.as_str()).collect();
         assert_eq!(
             tables,
             vec!["stacks", "volume_policies", "runtime_settings"]
@@ -138,7 +210,7 @@ mod tests {
 
     #[test]
     fn host_update_is_not_a_tool() {
-        let manifest = plugin_toolkit::tool_manifest::manifest_for("docker.");
+        let manifest = plugin_toolkit::tool_manifest::manifest_for("docker.").unwrap();
         assert!(manifest.contains("docker.stack_wait_healthy"), "{manifest}");
         assert!(!manifest.contains("host_update"), "{manifest}");
     }

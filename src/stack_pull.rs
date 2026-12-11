@@ -89,10 +89,10 @@ pub struct PullFinding {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StackPullOutput {
     pub executed: bool,
-    /// `image=pinned` pairs pulled and tagged (execute), or that would be.
+    #[orca(description = "`image=pinned` pairs pulled and tagged (execute), or that would be.")]
     pub pulled: Vec<String>,
     pub findings: Vec<PullFinding>,
-    /// Dry run only: what each pin would be tagged as.
+    #[orca(description = "Dry run only: what each pin would be tagged as.")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan: Vec<PlannedPin>,
 }
@@ -103,7 +103,7 @@ pub struct StackPullOutput {
 pub struct PlannedPin {
     pub image: String,
     pub pinned: String,
-    /// `repo:tag` the pulled digest would be tagged as, or `no retag`.
+    #[orca(description = "`repo:tag` the pulled digest would be tagged as, or `no retag`.")]
     pub tag_as: String,
 }
 
@@ -180,21 +180,20 @@ pub async fn apply(docker: &Docker, pins: &[Pin]) -> StackPullOutput {
 
 #[orca_struct(args)]
 pub struct DockerStackPullPinnedArgs {
-    /// `<image>=<repo@sha256:…>` pairs, the `image`/`pinned` fields of the
-    /// source host's `docker.stack_manifest`. Comma-separated on the CLI.
+    #[orca(
+        description = "`<image>=<repo@sha256:…>` pairs, the `image`/`pinned` fields of the source host's `docker.stack_manifest`. Comma-separated on the CLI."
+    )]
     #[arg(long, value_delimiter = ',')]
     pub pins: Vec<String>,
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
 }
 
-/// **Stage a moved stack's images on this host**: pull each image by the
-/// digest the source host runs and tag it to the reference compose uses, so
-/// the stack starts on identical images. A digest the registry no longer
-/// serves is reported as a `digestGone` finding, never substituted.
 #[orca_tool(
+    id = "01a263f2-a82d-706c-8c89-b868879e9f69",
+    description = "**Stage a moved stack's images on this host**: pull each image by the digest the source host runs and tag it to the reference compose uses, so the stack starts on identical images. A digest the registry no longer serves is reported as a `digestGone` finding, never substituted.",
     domain = "docker",
     verb = "stack_pull_pinned",
     role = "admin",

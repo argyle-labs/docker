@@ -961,6 +961,8 @@ pub struct BuildkitGuardReport {
 }
 
 #[orca_tool(
+    id = "01a263f2-a821-72fa-b0d6-e18df1399634",
+    description = "Scan this host's buildx BuildKit builders and their cache disk use, plan pruning of idle or oversized builders, and apply the plan when the host's remediation policy allows it and not in dry run.",
     domain = "docker",
     verb = "buildkit_guard",
     role = "admin",

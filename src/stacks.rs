@@ -2757,17 +2757,16 @@ mod tests {
         let row = from_dbrow(&legacy).unwrap();
         assert_eq!(row.project, None);
         assert_eq!(row.project_name(), "web");
-        let schema: plugin_toolkit::serde_json::Value =
+        let schema: plugin_toolkit::abi::SchemaDecl =
             plugin_toolkit::serde_json::from_str(&crate::registration::schema_json()).unwrap();
-        let project = schema["tables"][0]["columns"]
-            .as_array()
-            .unwrap()
+        let project = schema.tables[0]
+            .columns
             .iter()
-            .find(|c| c["name"] == "project")
+            .find(|c| c.name == "project")
             .unwrap();
-        assert_eq!(project["sql_type"], "TEXT");
+        assert_eq!(project.sql_type, "TEXT");
         assert!(
-            project.get("not_null").is_none(),
+            !project.not_null,
             "core adds a nullable column to existing tables with ADD COLUMN"
         );
     }

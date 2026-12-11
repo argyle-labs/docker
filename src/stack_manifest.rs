@@ -45,9 +45,9 @@ pub fn pin(reference: &str, repo_digests: &[String]) -> std::result::Result<Stri
 pub struct PinnedImage {
     pub service: String,
     pub container: String,
-    /// The reference the container was created from (`Config.Image`).
+    #[orca(description = "The reference the container was created from (`Config.Image`).")]
     pub image: String,
-    /// `repo@sha256:…` to pull on the target, when it can be pinned.
+    #[orca(description = "`repo@sha256:…` to pull on the target, when it can be pinned.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,7 +60,7 @@ pub struct PinnedImage {
 pub struct StackManifest {
     pub stack: String,
     pub images: Vec<PinnedImage>,
-    /// `true` when every image is pinned.
+    #[orca(description = "`true` when every image is pinned.")]
     pub complete: bool,
 }
 
@@ -186,16 +186,14 @@ pub async fn collect(docker: &Docker, stack: &str) -> Result<StackManifest> {
 
 #[orca_struct(args)]
 pub struct DockerStackManifestArgs {
-    /// Compose project name.
+    #[orca(description = "Compose project name.")]
     #[arg(long)]
     pub stack: String,
 }
 
-/// **What moving a stack to another host must carry**: each service's image
-/// pinned by the digest this host runs (`repo@sha256:…`), so the target
-/// never pulls a newer `:latest`. Images with no registry digest (built
-/// locally) are reported, not guessed. Read-only.
 #[orca_tool(
+    id = "01a263f2-a82d-7130-8a02-d5d146e80135",
+    description = "**What moving a stack to another host must carry**: each service's image pinned by the digest this host runs (`repo@sha256:…`), so the target never pulls a newer `:latest`. Images with no registry digest (built locally) are reported, not guessed. Read-only.",
     domain = "docker",
     verb = "stack_manifest",
     role = "admin",

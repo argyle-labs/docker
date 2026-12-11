@@ -1367,47 +1367,51 @@ pub fn plan<A: Serialize>(
 
 #[orca_struct(args)]
 pub struct DockerPruneArgs {
-    /// Limit to one managed stack's compose project.
+    #[orca(description = "Limit to one managed stack's compose project.")]
     #[arg(long)]
     #[serde(default)]
     pub stack: Option<String>,
-    /// The plan's change targets to remove (when executing). Comma-separated on
-    /// the CLI.
+    #[orca(
+        description = "The plan's change targets to remove (when executing). Comma-separated on the CLI."
+    )]
     #[arg(long, value_delimiter = ',')]
     #[serde(default)]
     pub items: Vec<String>,
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
-    /// Also remove tagged images no container, running or stopped, uses.
+    #[orca(description = "Also remove tagged images no container, running or stopped, uses.")]
     #[arg(long)]
     #[serde(default, rename = "unusedImages")]
     pub unused_images: bool,
-    /// With `unusedImages`: only images last pulled or tagged more than this
-    /// many days ago. `minPullAgeDays` (default 1) is a floor on the same age.
+    #[orca(
+        description = "With `unusedImages`: only images last pulled or tagged more than this many days ago. `minPullAgeDays` (default 1) is a floor on the same age."
+    )]
     #[arg(long)]
     #[serde(default, rename = "olderThanDays")]
     pub older_than_days: Option<u64>,
     #[arg(long)]
     #[serde(default, rename = "minPullAgeDays")]
     pub min_pull_age_days: Option<u64>,
-    /// With `unusedImages`: remove the oldest-created unused images until the
-    /// unused images left total at most this many bytes.
+    #[orca(
+        description = "With `unusedImages`: remove the oldest-created unused images until the unused images left total at most this many bytes."
+    )]
     #[arg(long)]
     #[serde(default, rename = "keepBytes")]
     pub keep_bytes: Option<u64>,
-    /// Also prune the build cache down to `buildCacheKeepBytes`, which is
-    /// required; 0 empties it.
+    #[orca(
+        description = "Also prune the build cache down to `buildCacheKeepBytes`, which is required; 0 empties it."
+    )]
     #[arg(long)]
     #[serde(default, rename = "buildCache")]
     pub build_cache: bool,
     #[arg(long)]
     #[serde(default, rename = "buildCacheKeepBytes")]
     pub build_cache_keep_bytes: Option<u64>,
-    /// Also remove named volumes no container, running or stopped, mounts,
-    /// with no compose project or `orca.stack` label, created at least
-    /// `orphanVolumeMinAgeDays` (default 7) days ago.
+    #[orca(
+        description = "Also remove named volumes no container, running or stopped, mounts, with no compose project or `orca.stack` label, created at least `orphanVolumeMinAgeDays` (default 7) days ago."
+    )]
     #[arg(long)]
     #[serde(default, rename = "orphanVolumes")]
     pub orphan_volumes: bool,
@@ -1709,13 +1713,9 @@ async fn stack_configs(docker: &Docker) -> Result<StackConfigs> {
     Ok(out)
 }
 
-/// **Remove orphaned engine resources**: dangling images, dangling anonymous
-/// volumes and compose networks no container uses; opt-in, unused tagged
-/// images (`unusedImages`, `olderThanDays`, `keepBytes`), the build cache
-/// (`buildCache`, `buildCacheKeepBytes`) and orphaned named volumes
-/// (`orphanVolumes`). With `dry_run`, returns the candidates and the bytes
-/// they free, and changes nothing.
 #[orca_tool(
+    id = "01a263f2-a831-7feb-b871-7cc04eda75cd",
+    description = "**Remove orphaned engine resources**: dangling images, dangling anonymous volumes and compose networks no container uses; opt-in, unused tagged images (`unusedImages`, `olderThanDays`, `keepBytes`), the build cache (`buildCache`, `buildCacheKeepBytes`) and orphaned named volumes (`orphanVolumes`). With `dry_run`, returns the candidates and the bytes they free, and changes nothing.",
     domain = "docker",
     verb = "prune",
     role = "admin",

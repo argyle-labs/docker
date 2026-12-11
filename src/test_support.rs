@@ -69,6 +69,14 @@ pub fn have_compose() -> bool {
     ok
 }
 
+pub fn no_engine() -> bool {
+    let absent = crate::tools::docker_absent().unwrap_or(false);
+    if !absent {
+        eprintln!("skipped: a docker engine is discoverable");
+    }
+    absent
+}
+
 type Tables = BTreeMap<(String, String), Vec<DbRow>>;
 
 fn text(row: &DbRow, col: &str) -> Option<String> {

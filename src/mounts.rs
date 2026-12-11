@@ -139,12 +139,12 @@ pub fn binds(inspect: &Value) -> Vec<Bind> {
 pub struct BindFinding {
     pub source: String,
     pub destination: String,
-    /// Filesystem type behind `source` on the host.
+    #[orca(description = "Filesystem type behind `source` on the host.")]
     pub host_fs: String,
-    /// Filesystem type the container sees at `destination`.
+    #[orca(description = "Filesystem type the container sees at `destination`.")]
     pub container_fs: String,
     pub propagation: String,
-    /// The container sees local disk where the host has the network share.
+    #[orca(description = "The container sees local disk where the host has the network share.")]
     pub stale: bool,
 }
 
@@ -192,12 +192,13 @@ fn sees(b: &Bind, h: &Mount, c: &Mount) -> bool {
 
 #[orca_struct(args)]
 pub struct DockerMountCheckArgs {
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
-    /// `container:<name>` items from the dry run (when executing).
-    /// Comma-separated on the CLI.
+    #[orca(
+        description = "`container:<name>` items from the dry run (when executing). Comma-separated on the CLI."
+    )]
     #[arg(long, value_delimiter = ',')]
     #[serde(default)]
     pub items: Vec<String>,
@@ -215,19 +216,20 @@ pub struct ContainerMounts {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DockerMountCheckOutput {
-    /// true: nothing was changed.
+    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
-    /// Running containers with network-backed binds.
+    #[orca(description = "Running containers with network-backed binds.")]
     pub containers: Vec<ContainerMounts>,
-    /// `container:<name>` for each container with a stale bind.
+    #[orca(description = "`container:<name>` for each container with a stale bind.")]
     pub items: Vec<String>,
-    /// Running containers whose mount table could not be read (docker in a
-    /// VM, or the daemon lacks permission).
+    #[orca(
+        description = "Running containers whose mount table could not be read (docker in a VM, or the daemon lacks permission)."
+    )]
     pub unreadable: Vec<String>,
     pub restarted: Vec<String>,
-    /// `<container>: <error>` for each restart that failed.
+    #[orca(description = "`<container>: <error>` for each restart that failed.")]
     pub failed: Vec<String>,
-    /// Confirmed items no longer stale, left alone.
+    #[orca(description = "Confirmed items no longer stale, left alone.")]
     pub dropped: Vec<String>,
 }
 
@@ -391,11 +393,9 @@ pub fn select(
     Ok(execute::intersect(confirmed, stale))
 }
 
-/// **Find containers holding a stale network mount**: a bind whose host
-/// source is on a network share (cifs/nfs/…) while the container sees local
-/// disk there, because it started before the share was mounted. With the dry run's `items`, restarts those still stale. Run after
-/// boot as a backstop to `docker.mount_gate`.
 #[orca_tool(
+    id = "01a263f2-a820-762b-bbe1-b8cdbe96339e",
+    description = "**Find containers holding a stale network mount**: a bind whose host source is on a network share (cifs/nfs/…) while the container sees local disk there, because it started before the share was mounted. With the dry run's `items`, restarts those still stale. Run after boot as a backstop to `docker.mount_gate`.",
     domain = "docker",
     verb = "mount_check",
     local_only = true,
@@ -731,7 +731,7 @@ async fn systemctl(args: &[&str]) -> Result<String> {
 
 #[orca_struct(args)]
 pub struct DockerMountGateArgs {
-    /// Return the plan and change nothing. Omitted, applies.
+    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -741,40 +741,34 @@ pub struct DockerMountGateArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DockerMountGateOutput {
-    /// true: nothing was changed.
+    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
-    /// `openrc`, `systemd` or `other`.
+    #[orca(description = "`openrc`, `systemd` or `other`.")]
     pub init: String,
-    /// Network mount points containers (running or stopped) bind from.
+    #[orca(description = "Network mount points containers (running or stopped) bind from.")]
     pub shares: Vec<String>,
-    /// Shares left out of the gate: their mount point holds a control
-    /// character. Shown escaped.
+    #[orca(
+        description = "Shares left out of the gate: their mount point holds a control character. Shown escaped."
+    )]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rejected: Vec<String>,
-    /// `write` or `remove`, when a change is due.
+    #[orca(description = "`write` or `remove`, when a change is due.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<String>,
-    /// File changed (or to change), absolute.
+    #[orca(description = "File changed (or to change), absolute.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
-    /// What happens when a share is not mounted in time.
+    #[orca(description = "What happens when a share is not mounted in time.")]
     pub failure_mode: String,
-    /// Binds on private propagation; compose files are left to their owner.
+    #[orca(description = "Binds on private propagation; compose files are left to their owner.")]
     pub advice: Vec<String>,
 }
 
-/// **Order dockerd after the network shares its containers bind.** systemd:
-/// a `docker.service` drop-in with `After=` each share's mount unit and
-/// `remote-fs.target` and `WantsMountsFor=` each share, then `systemctl
-/// daemon-reload`; a drop-in no share needs any more is removed. OpenRC:
-/// `netmount` added to `rc_use` and `rc_after` in `/etc/conf.d/docker`, and
-/// removed again once no share needs it.
-/// Soft ordering: a share that fails to mount never keeps dockerd down.
-/// Never restarts dockerd; the order applies from the next boot. With
-/// `dryRun`, returns the plan.
 #[orca_tool(
+    id = "01a263f2-a820-71d4-9edd-bb0dc2fbf923",
+    description = "**Order dockerd after the network shares its containers bind.** systemd: a `docker.service` drop-in with `After=` each share's mount unit and `remote-fs.target` and `WantsMountsFor=` each share, then `systemctl daemon-reload`; a drop-in no share needs any more is removed. OpenRC: `netmount` added to `rc_use` and `rc_after` in `/etc/conf.d/docker`, and removed again once no share needs it. Soft ordering: a share that fails to mount never keeps dockerd down. Never restarts dockerd; the order applies from the next boot. With `dryRun`, returns the plan.",
     domain = "docker",
     verb = "mount_gate",
     local_only = true,

@@ -1969,55 +1969,54 @@ pub enum AllowMode {
 
 #[orca_struct(args)]
 pub struct DockerStackAllowArgs {
-    /// Stack name. An unregistered one is adopted: registered at `dir` with
-    /// its grants in one write, which needs `approve_current`.
+    #[orca(
+        description = "Stack name. An unregistered one is adopted: registered at `dir` with its grants in one write, which needs `approve_current`."
+    )]
     #[arg(long)]
     pub name: String,
-    /// The stack dir, inside a stacks root. Required to adopt; for a
-    /// registered stack it must match, so a stack cannot be moved here.
+    #[orca(
+        description = "The stack dir, inside a stacks root. Required to adopt; for a registered stack it must match, so a stack cannot be moved here."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub dir: Option<String>,
-    /// The compose file name in `dir`, which must exist (default
-    /// `docker-compose.yml`). For a registered stack it must match.
+    #[orca(
+        description = "The compose file name in `dir`, which must exist (default `docker-compose.yml`). For a registered stack it must match."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub file: Option<String>,
-    /// Grants to add, remove or replace with (see `mode`), each
-    /// `<service>|<image>|<definition>|<image digest>|<grant>`, the
-    /// definition digest as the policy refusal or an `approve_current` dry
-    /// run shows it. A grant is `privileged`, `pid:host`, `pid:shared`,
-    /// `ipc:host`, `ipc:shared`, `network_mode:host`, `network_mode:shared`,
-    /// `userns_mode:host`, `cgroup:host`, `security_opt`, `devices`,
-    /// `volumes_from`, `cap_add:<CAP>`, `external_volume:<name>`,
-    /// `network:<name>`, `network_driver:macvlan|ipvlan` or
-    /// `bind:<absolute host path>`. Repeatable. Required unless
-    /// `approve_current`; to read a stack's grants use `docker.stack_grants`.
+    #[orca(
+        description = "Grants to add, remove or replace with (see `mode`), each `<service>|<image>|<definition>|<image digest>|<grant>`, the definition digest as the policy refusal or an `approve_current` dry run shows it. A grant is `privileged`, `pid:host`, `pid:shared`, `ipc:host`, `ipc:shared`, `network_mode:host`, `network_mode:shared`, `userns_mode:host`, `cgroup:host`, `security_opt`, `devices`, `volumes_from`, `cap_add:<CAP>`, `external_volume:<name>`, `network:<name>`, `network_driver:macvlan|ipvlan` or `bind:<absolute host path>`. Repeatable. Required unless `approve_current`; to read a stack's grants use `docker.stack_grants`."
+    )]
     #[arg(long = "allow")]
     #[serde(default)]
     pub allow: Option<Vec<String>>,
-    /// How `allow` changes the current grants: `add` (default), `remove`
-    /// or `replace`.
+    #[orca(
+        description = "How `allow` changes the current grants: `add` (default), `remove` or `replace`."
+    )]
     #[arg(long, value_enum)]
     #[serde(default)]
     pub mode: Option<AllowMode>,
-    /// Confirms leaving the stack with no grants: needed by `replace` with
-    /// an empty `allow` and by any change that removes every grant.
+    #[orca(
+        description = "Confirms leaving the stack with no grants: needed by `replace` with an empty `allow` and by any change that removes every grant."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub revoke_all: bool,
-    /// Add a grant for everything the stack's compose files on disk use now
-    /// that needs one, each bound to its service's current definition,
-    /// computed on the host that runs the call.
+    #[orca(
+        description = "Add a grant for everything the stack's compose files on disk use now that needs one, each bound to its service's current definition, computed on the host that runs the call."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub approve_current: bool,
-    /// Optional: a dry run's `after` list. When given, execute is refused if
-    /// the result would differ from it.
+    #[orca(
+        description = "Optional: a dry run's `after` list. When given, execute is refused if the result would differ from it."
+    )]
     #[arg(long = "item")]
     #[serde(default)]
     pub items: Vec<String>,
-    /// Return the plan and change nothing. Omitted, the change is applied.
+    #[orca(description = "Return the plan and change nothing. Omitted, the change is applied.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -2027,30 +2026,28 @@ pub struct DockerStackAllowArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DockerStackAllowOutput {
-    /// true: nothing was changed.
+    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
     pub name: String,
-    /// `true`: the stack was not registered and is (or would be) registered
-    /// by this call.
+    #[orca(
+        description = "`true`: the stack was not registered and is (or would be) registered by this call."
+    )]
     pub adopted: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub normalized: Vec<String>,
     pub before: Vec<String>,
     pub after: Vec<String>,
-    /// Items in `after` and not in `before`.
+    #[orca(description = "Items in `after` and not in `before`.")]
     pub added: Vec<String>,
-    /// Items in `before` and not in `after`.
+    #[orca(description = "Items in `before` and not in `after`.")]
     pub removed: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how_to_execute: Option<String>,
 }
 
-/// [MUTATES STATE] Add, remove or replace the compose policy grants of a
-/// managed stack, each bound to a service and its resolved definition, or
-/// adopt an existing compose project as a stack together with its grants.
-/// Never starts or changes containers. Applies unless `dryRun` is set; the
-/// result always shows the before/after grant diff.
 #[orca_tool(
+    id = "01a263f2-a81f-7189-99c0-3e0ac32dd4b1",
+    description = "[MUTATES STATE] Add, remove or replace the compose policy grants of a managed stack, each bound to a service and its resolved definition, or adopt an existing compose project as a stack together with its grants. Never starts or changes containers. Applies unless `dryRun` is set; the result always shows the before/after grant diff.",
     domain = "docker",
     verb = "stack_allow",
     role = "admin",
@@ -2251,8 +2248,9 @@ pub async fn adopt(
 
 #[orca_struct(args)]
 pub struct DockerStackAdoptArgs {
-    /// Return the plan and change nothing. Omitted, every adoptable stack is
-    /// registered.
+    #[orca(
+        description = "Return the plan and change nothing. Omitted, every adoptable stack is registered."
+    )]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -2273,18 +2271,15 @@ pub struct DockerStackAdoptOutput {
     pub dry_run: bool,
     pub adopted: Vec<DockerStackAllowOutput>,
     pub refused: Vec<AdoptRefusal>,
-    /// Stored compose project names of registered stacks, re-resolved;
-    /// planned only on a dry run.
+    #[orca(
+        description = "Stored compose project names of registered stacks, re-resolved; planned only on a dry run."
+    )]
     pub backfill: stacks::Backfill,
 }
 
-/// [MUTATES STATE] Adopt every compose project discovered on this host as a
-/// registered stack, each through `docker.stack_allow` with
-/// `approve_current`, so the stack verbs can change it. A project that fails
-/// discovery or the policy checks is listed under `refused` with the reason.
-/// Never starts or changes containers or files; normalizing stays
-/// the stack `normalize` action. Applies unless `dryRun` is set.
 #[orca_tool(
+    id = "01a263f2-a81f-7b38-99aa-ff6bec5d0b7b",
+    description = "[MUTATES STATE] Adopt every compose project discovered on this host as a registered stack, each through `docker.stack_allow` with `approve_current`, so the stack verbs can change it. A project that fails discovery or the policy checks is listed under `refused` with the reason. Never starts or changes containers or files; normalizing stays the stack `normalize` action. Applies unless `dryRun` is set.",
     domain = "docker",
     verb = "stack_adopt",
     role = "admin",
@@ -2345,7 +2340,7 @@ pub async fn adopt_all(
 
 #[orca_struct(args)]
 pub struct DockerStackGrantsArgs {
-    /// Stack name.
+    #[orca(description = "Stack name.")]
     #[arg(long)]
     pub name: String,
 }
@@ -2358,8 +2353,13 @@ pub struct DockerStackGrantsOutput {
     pub grants: Vec<String>,
 }
 
-/// List the compose policy grants of a managed stack. Changes nothing.
-#[orca_tool(domain = "docker", verb = "stack_grants", role = "admin")]
+#[orca_tool(
+    id = "01a263f2-a81f-7e84-a8de-cdb75c3f6d9f",
+    domain = "docker",
+    verb = "stack_grants",
+    role = "admin",
+    description = "List the compose policy grants of a managed stack. Changes nothing."
+)]
 async fn docker_stack_grants(
     args: DockerStackGrantsArgs,
     ctx: &ToolCtx,
@@ -2463,22 +2463,24 @@ fn adoptable(args: &DockerStackAllowArgs) -> Result<StackRow> {
 
 #[orca_struct(args)]
 pub struct DockerStackAdoptContainerArgs {
-    /// Name of the existing, unmanaged container (started by `docker run`
-    /// or outside compose) to bring under orca management.
+    #[orca(
+        description = "Name of the existing, unmanaged container (started by `docker run` or outside compose) to bring under orca management."
+    )]
     #[arg(long)]
     pub container: String,
-    /// Compose file content for the new stack, written to `dir` and run in
-    /// the container's place. Must pin `container_name:` to `container`'s
-    /// name, or post-cutover verification fails even when the new stack
-    /// comes up fine under a different name.
+    #[orca(
+        description = "Compose file content for the new stack, written to `dir` and run in the container's place. Must pin `container_name:` to `container`'s name, or post-cutover verification fails even when the new stack comes up fine under a different name."
+    )]
     #[arg(long)]
     pub compose_yaml: String,
-    /// The new stack's dir, inside a stacks root (see `docker.stack_allow`'s
-    /// `dir`); refused when it already exists.
+    #[orca(
+        description = "The new stack's dir, inside a stacks root (see `docker.stack_allow`'s `dir`); refused when it already exists."
+    )]
     #[arg(long)]
     pub dir: String,
-    /// Return the plan and change nothing. Omitted, the container is
-    /// stopped and removed, and the new stack started in its place.
+    #[orca(
+        description = "Return the plan and change nothing. Omitted, the container is stopped and removed, and the new stack started in its place."
+    )]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -2488,20 +2490,20 @@ pub struct DockerStackAdoptContainerArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DockerStackAdoptContainerOutput {
-    /// true: nothing was changed; everything below is the plan.
+    #[orca(description = "true: nothing was changed; everything below is the plan.")]
     pub dry_run: bool,
     pub container: String,
-    /// `container`'s image before cutover; execute verifies the replacement
-    /// container ends up on this same image.
+    #[orca(
+        description = "`container`'s image before cutover; execute verifies the replacement container ends up on this same image."
+    )]
     pub image: String,
     pub container_running: bool,
     pub name: String,
     pub dir: String,
     pub file: String,
-    /// Set once the stack is registered, with the grants its compose file
-    /// needed (see `docker.stack_allow`'s output). Unset on a dry run: those
-    /// grants are computed from the compose file on disk, which a dry run
-    /// never writes.
+    #[orca(
+        description = "Set once the stack is registered, with the grants its compose file needed (see `docker.stack_allow`'s output). Unset on a dry run: those grants are computed from the compose file on disk, which a dry run never writes."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow: Option<DockerStackAllowOutput>,
     pub stopped_container: bool,
@@ -2583,16 +2585,9 @@ async fn write_and_register(
     Ok((row, allow))
 }
 
-/// [MUTATES STATE] Bring an unmanaged container (started by `docker run` or
-/// outside compose) under orca management: write `composeYaml` to a new
-/// stack dir, register it as `docker.stack_allow` does for an unregistered
-/// adopt with `approve_current`, then stop and remove `container` and run
-/// `docker compose up -d` in its place. Verifies the replacement container
-/// is running on `container`'s original image. Applies unless `dryRun` is
-/// set, which leaves `container`, the filesystem and the registry untouched
-/// and does not show the grants the stack would need, since those are
-/// computed from the compose file once it exists on disk.
 #[orca_tool(
+    id = "01a263f2-a81f-7fd5-b41f-313dba80c2f1",
+    description = "[MUTATES STATE] Bring an unmanaged container (started by `docker run` or outside compose) under orca management: write `composeYaml` to a new stack dir, register it as `docker.stack_allow` does for an unregistered adopt with `approve_current`, then stop and remove `container` and run `docker compose up -d` in its place. Verifies the replacement container is running on `container`'s original image. Applies unless `dryRun` is set, which leaves `container`, the filesystem and the registry untouched and does not show the grants the stack would need, since those are computed from the compose file once it exists on disk.",
     domain = "docker",
     verb = "stack_adopt_container",
     role = "admin",

@@ -836,28 +836,28 @@ pub struct DockerDaemonConfigArgs {}
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DaemonConfigDetail {
-    /// `unraid`, `systemd`, `openrc` or `other`.
+    #[orca(description = "`unraid`, `systemd`, `openrc` or `other`.")]
     pub host: String,
     pub path: String,
-    /// `daemon.json` as parsed; `{}` when absent.
+    #[orca(description = "`daemon.json` as parsed; `{}` when absent.")]
     pub daemon_json: Value,
-    /// Unraid: the persisted settings file whose `DOCKER_OPTS` flags dockerd
-    /// also gets.
+    #[orca(
+        description = "Unraid: the persisted settings file whose `DOCKER_OPTS` flags dockerd also gets."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persisted_in: Option<String>,
-    /// `daemonJson` with the persisted flags applied: what dockerd runs with
-    /// after its next restart.
+    #[orca(
+        description = "`daemonJson` with the persisted flags applied: what dockerd runs with after its next restart."
+    )]
     pub effective: Value,
-    /// Unraid: managed keys set in both files with different values.
+    #[orca(description = "Unraid: managed keys set in both files with different values.")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
 }
 
-/// **Read the Docker daemon config** (`/etc/docker/daemon.json`), parsed. On
-/// Unraid, also the `--registry-mirror`/`--insecure-registry` flags persisted
-/// in `/boot/config/docker.cfg`, folded into `effective`. Unsupported on
-/// macOS (colima owns the daemon config: `colima start --edit`).
 #[orca_tool(
+    id = "01a263f2-a82a-70e7-8ef3-18573a091d74",
+    description = "**Read the Docker daemon config** (`/etc/docker/daemon.json`), parsed. On Unraid, also the `--registry-mirror`/`--insecure-registry` flags persisted in `/boot/config/docker.cfg`, folded into `effective`. Unsupported on macOS (colima owns the daemon config: `colima start --edit`).",
     domain = "docker",
     verb = "daemon_config",
     local_only = true,
@@ -960,22 +960,25 @@ pub fn detail(root: &Path) -> Result<DaemonConfigDetail> {
 
 #[orca_struct(args)]
 pub struct DockerDaemonConfigUpdateArgs {
-    /// Replaces `registry-mirrors`: http(s) URLs. An http mirror's host:port
-    /// must also be in `insecure_registries`. Comma-separated on the CLI.
+    #[orca(
+        description = "Replaces `registry-mirrors`: http(s) URLs. An http mirror's host:port must also be in `insecure_registries`. Comma-separated on the CLI."
+    )]
     #[arg(long, value_delimiter = ',')]
     #[serde(default)]
     pub registry_mirrors: Option<Vec<String>>,
-    /// Replaces `insecure-registries`: `host:port` or CIDR entries.
-    /// Comma-separated on the CLI.
+    #[orca(
+        description = "Replaces `insecure-registries`: `host:port` or CIDR entries. Comma-separated on the CLI."
+    )]
     #[arg(long, value_delimiter = ',')]
     #[serde(default)]
     pub insecure_registries: Option<Vec<String>>,
-    /// Restart dockerd after writing, which stops every container on this
-    /// host. Omitted, the change applies at the next engine restart.
+    #[orca(
+        description = "Restart dockerd after writing, which stops every container on this host. Omitted, the change applies at the next engine restart."
+    )]
     #[arg(long)]
     #[serde(default)]
     pub restart: bool,
-    /// Return the diff and change nothing. Omitted, applies.
+    #[orca(description = "Return the diff and change nothing. Omitted, applies.")]
     #[arg(long)]
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
@@ -985,30 +988,33 @@ pub struct DockerDaemonConfigUpdateArgs {
 #[serde(rename_all = "camelCase")]
 #[derive(Debug)]
 pub struct DaemonConfigUpdateOutput {
-    /// true: nothing was changed.
+    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
-    /// `unraid`, `systemd`, `openrc` or `other`.
+    #[orca(description = "`unraid`, `systemd`, `openrc` or `other`.")]
     pub host: String,
-    /// Effective config keys that change.
+    #[orca(description = "Effective config keys that change.")]
     pub changes: Vec<KeyChange>,
-    /// Files written (or to write), with their full before and after text,
-    /// secrets scrubbed.
+    #[orca(
+        description = "Files written (or to write), with their full before and after text, secrets scrubbed."
+    )]
     pub writes: Vec<FileWrite>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backups: Vec<String>,
-    /// `dockerd --validate` on the resulting daemon config, whenever anything
-    /// is written.
+    #[orca(
+        description = "`dockerd --validate` on the resulting daemon config, whenever anything is written."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validated: Option<String>,
-    /// Unraid: managed keys set in both files with different values.
+    #[orca(description = "Unraid: managed keys set in both files with different values.")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
-    /// Restarting stops every container; lists the running ones.
+    #[orca(description = "Restarting stops every container; lists the running ones.")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart_warning: Option<String>,
     pub restarted: bool,
-    /// The restart failed after the config was written; `backups` still hold
-    /// the previous files.
+    #[orca(
+        description = "The restart failed after the config was written; `backups` still hold the previous files."
+    )]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart_error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1017,19 +1023,9 @@ pub struct DaemonConfigUpdateOutput {
     pub how_to_execute: Option<String>,
 }
 
-/// **Update the Docker daemon config**: deep-merge `registry_mirrors` /
-/// `insecure_registries` into `/etc/docker/daemon.json`, keeping every other
-/// key. Validates the result (mirrors are http(s) URLs; an http mirror's
-/// host:port must be an insecure registry), checks the resulting config with
-/// `dockerd --validate` when dockerd is present, then backs each file up
-/// (`daemon.json.bak-<unix nanos>`, newest 3 kept; `docker.cfg.bak`) and
-/// writes atomically, rolling every file back if a write fails. On Unraid the
-/// two keys persist as `DOCKER_OPTS` flags in `/boot/config/docker.cfg` and
-/// are removed from `daemon.json`; refused when rc.docker does not source
-/// `DOCKER_CFG` and pass `DOCKER_OPTS`. dockerd is restarted only with `restart` (it stops every
-/// container). Unsupported on macOS (colima: `colima start --edit`). With
-/// `dryRun`, returns the diff and the running containers a restart stops.
 #[orca_tool(
+    id = "01a263f2-a82a-7ba7-88fc-a6f7f2719c2c",
+    description = "**Update the Docker daemon config**: deep-merge `registry_mirrors` / `insecure_registries` into `/etc/docker/daemon.json`, keeping every other key. Validates the result (mirrors are http(s) URLs; an http mirror's host:port must be an insecure registry), checks the resulting config with `dockerd --validate` when dockerd is present, then backs each file up (`daemon.json.bak-<unix nanos>`, newest 3 kept; `docker.cfg.bak`) and writes atomically, rolling every file back if a write fails. On Unraid the two keys persist as `DOCKER_OPTS` flags in `/boot/config/docker.cfg` and are removed from `daemon.json`; refused when rc.docker does not source `DOCKER_CFG` and pass `DOCKER_OPTS`. dockerd is restarted only with `restart` (it stops every container). Unsupported on macOS (colima: `colima start --edit`). With `dryRun`, returns the diff and the running containers a restart stops.",
     domain = "docker",
     verb = "daemon_config_update",
     local_only = true,
