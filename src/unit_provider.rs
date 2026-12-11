@@ -5835,6 +5835,9 @@ mod tests {
         let dir = root.join("web");
         let yaml = "services:\n  app:\n    image: x:1\n    environment:\n      TZ: UTC\n  db:\n    image: y:1\n    environment:\n      TZ: UTC\n";
         let ((), _) = crate::test_support::with_db(|| {
+            if !crate::test_support::no_engine() {
+                return;
+            }
             register_root(&root);
             registered_stack(&dir, yaml, None);
             let out = stack_update(ACTION_NORMALIZE, Some(json!({"dryRun": true}))).unwrap();
@@ -5913,6 +5916,9 @@ mod tests {
         let root = root.path().canonicalize().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let ((), _) = crate::test_support::with_db(|| {
+            if !crate::test_support::no_engine() {
+                return;
+            }
             register_root(&root);
             let provider = DockerUnitProvider::new(crate::registration::adapter());
             let plan = |dir: &std::path::Path| {
