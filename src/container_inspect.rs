@@ -2307,7 +2307,7 @@ mod tests {
         for raw in [
             "URL=https://host/a@b",
             "HOME=/home/app",
-            "DSN=redis://cache:6379",
+            "CACHE=redis://cache:6379",
         ] {
             assert!(!env_var(raw, View::Reader).redacted, "{raw}");
         }
