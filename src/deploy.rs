@@ -1100,7 +1100,7 @@ mod tests {
                 },
             ],
             ports: vec!["8080:80".into()],
-            loopback_publish: false,
+            ..Default::default()
         }
     }
 
