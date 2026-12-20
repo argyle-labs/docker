@@ -94,16 +94,36 @@ pub async fn collect_claims() -> anyhow::Result<Vec<TopologyClaim>> {
     // Network name -> driver, fetched once. Lets `extract_addresses` tell an L2
     // network (macvlan/ipvlan, real LAN IPs) from a bridge network (internal).
     let drivers = network_drivers().await;
-    let mut claims = Vec::with_capacity(summaries.len());
+    let mut inspected = Vec::with_capacity(summaries.len());
     for s in summaries {
+        let entries = crate::containers::inspect(&s.id)
+            .await
+            .map(|v| serde_json::from_value(v).unwrap_or_default());
+        inspected.push((s, entries));
+    }
+    claims_from(inspected, &drivers)
+}
+
+fn claims_from(
+    inspected: Vec<(
+        crate::containers::ContainerSummary,
+        anyhow::Result<Vec<InspectEntry>>,
+    )>,
+    drivers: &BTreeMap<String, String>,
+) -> anyhow::Result<Vec<TopologyClaim>> {
+    let mut claims = Vec::with_capacity(inspected.len());
+    for (s, entries) in inspected {
         let state = normalize_state(&s.state);
-        let inspected = crate::containers::inspect(&s.id).await?;
-        let entries: Vec<InspectEntry> = serde_json::from_value(inspected).unwrap_or_default();
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(e) if crate::containers::is_not_found(&e) => continue,
+            Err(e) => return Err(e),
+        };
         let macs = extract_macs(&entries);
         let first = entries.first();
         let endpoints = first.map(extract_endpoints).unwrap_or_default();
         let routes = first
-            .map(|e| extract_addresses(e, &drivers))
+            .map(|e| extract_addresses(e, drivers))
             .unwrap_or_default();
         let image = first
             .map(|e| e.config.image.clone())
@@ -311,6 +331,53 @@ mod tests {
 
     fn parse(s: &str) -> Vec<InspectEntry> {
         serde_json::from_str(s).unwrap()
+    }
+
+    fn summary(id: &str) -> crate::containers::ContainerSummary {
+        crate::containers::ContainerSummary {
+            id: id.to_string(),
+            names: id.to_string(),
+            image: String::new(),
+            status: String::new(),
+            state: "running".to_string(),
+            ports: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_container_removed_before_inspect_is_skipped() {
+        let claims = claims_from(
+            vec![
+                (
+                    summary("kept"),
+                    Ok(parse(r#"[{"Config":{"Image":"nginx"}}]"#)),
+                ),
+                (
+                    summary("vanished"),
+                    Err(anyhow::anyhow!(
+                        "Error response from daemon: No such container: vanished"
+                    )),
+                ),
+            ],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].id, "kept");
+        assert_eq!(claims[0].image.as_deref(), Some("nginx"));
+    }
+
+    #[test]
+    fn an_inspect_failure_other_than_not_found_fails_the_scan() {
+        let err = claims_from(
+            vec![(
+                summary("a"),
+                Err(anyhow::anyhow!("Cannot connect to the Docker daemon")),
+            )],
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Cannot connect"), "{err}");
     }
 
     #[test]
