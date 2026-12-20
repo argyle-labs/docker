@@ -325,10 +325,15 @@ struct Scan {
 
 impl Scan {
     fn complete(self) -> Result<Vec<Scanned>> {
-        match self.uninspectable.into_iter().next() {
-            Some((name, e)) => Err(e.context(format!("inspecting container {name}"))),
-            None => Ok(self.found),
+        if self.uninspectable.is_empty() {
+            return Ok(self.found);
         }
+        let causes: Vec<String> = self
+            .uninspectable
+            .iter()
+            .map(|(name, e)| format!("{name}: {e:#}"))
+            .collect();
+        bail!("cannot inspect containers: {}", causes.join("; "))
     }
 }
 
@@ -342,7 +347,6 @@ async fn scan(all: bool) -> Result<Scan> {
     Ok(scan_from(inspected))
 }
 
-/// Containers removed between the list and their inspect are skipped.
 fn scan_from(inspected: Vec<(String, Result<Value>)>) -> Scan {
     let mut out = Scan::default();
     for (name, inspect) in inspected {
@@ -386,7 +390,10 @@ fn check(scan: Scan, host: &HostTable, proc: &impl Proc) -> Checked {
         unreadable: scan
             .uninspectable
             .into_iter()
-            .map(|(name, _)| name)
+            .map(|(name, e)| {
+                plugin_toolkit::tracing::warn!(container = %name, error = %format!("{e:#}"), "docker mount_check: cannot inspect container");
+                name
+            })
             .collect(),
         ..Checked::default()
     };
@@ -1139,10 +1146,16 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_fails_on_an_inspect_failure_other_than_removal() {
-        let err = scan_from(inspected()).complete().unwrap_err();
-        assert!(err.to_string().contains("broken"), "{err}");
-        assert!(format!("{err:#}").contains("Cannot connect"), "{err:#}");
+    fn the_gate_fails_naming_every_container_it_cannot_inspect() {
+        let mut inspected = inspected();
+        inspected.push(("denied".into(), Err(anyhow!("permission denied"))));
+        let err = scan_from(inspected).complete().unwrap_err().to_string();
+        assert!(
+            err.contains("broken: Cannot connect to the Docker daemon"),
+            "{err}"
+        );
+        assert!(err.contains("denied: permission denied"), "{err}");
+        assert!(!err.contains("vanished"), "{err}");
     }
 
     #[test]
