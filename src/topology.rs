@@ -94,24 +94,27 @@ pub async fn collect_claims() -> anyhow::Result<Vec<TopologyClaim>> {
     // Network name -> driver, fetched once. Lets `extract_addresses` tell an L2
     // network (macvlan/ipvlan, real LAN IPs) from a bridge network (internal).
     let drivers = network_drivers().await;
-    claims_from(summaries, &drivers, async |id: &str| {
-        let inspected = crate::containers::inspect(id).await?;
-        Ok(serde_json::from_value(inspected).unwrap_or_default())
-    })
-    .await
+    let mut inspected = Vec::with_capacity(summaries.len());
+    for s in summaries {
+        let entries = crate::containers::inspect(&s.id)
+            .await
+            .map(|v| serde_json::from_value(v).unwrap_or_default());
+        inspected.push((s, entries));
+    }
+    claims_from(inspected, &drivers)
 }
 
-/// Build one claim per listed container; a container removed between the
-/// list and its inspect is skipped.
-async fn claims_from(
-    summaries: Vec<crate::containers::ContainerSummary>,
+fn claims_from(
+    inspected: Vec<(
+        crate::containers::ContainerSummary,
+        anyhow::Result<Vec<InspectEntry>>,
+    )>,
     drivers: &BTreeMap<String, String>,
-    inspect: impl AsyncFn(&str) -> anyhow::Result<Vec<InspectEntry>>,
 ) -> anyhow::Result<Vec<TopologyClaim>> {
-    let mut claims = Vec::with_capacity(summaries.len());
-    for s in summaries {
+    let mut claims = Vec::with_capacity(inspected.len());
+    for (s, entries) in inspected {
         let state = normalize_state(&s.state);
-        let entries = match inspect(&s.id).await {
+        let entries = match entries {
             Ok(entries) => entries,
             Err(e) if crate::containers::is_not_found(&e) => continue,
             Err(e) => return Err(e),
@@ -343,14 +346,21 @@ mod tests {
 
     #[test]
     fn a_container_removed_before_inspect_is_skipped() {
-        let claims = plugin_toolkit::reactor::block_on(claims_from(
-            vec![summary("kept"), summary("vanished")],
+        let claims = claims_from(
+            vec![
+                (
+                    summary("kept"),
+                    Ok(parse(r#"[{"Config":{"Image":"nginx"}}]"#)),
+                ),
+                (
+                    summary("vanished"),
+                    Err(anyhow::anyhow!(
+                        "Error response from daemon: No such container: vanished"
+                    )),
+                ),
+            ],
             &BTreeMap::new(),
-            async |id: &str| match id {
-                "vanished" => Err(anyhow::anyhow!("Error: No such object: {id}")),
-                _ => Ok(parse(r#"[{"Config":{"Image":"nginx"}}]"#)),
-            },
-        ))
+        )
         .unwrap();
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].id, "kept");
@@ -359,11 +369,13 @@ mod tests {
 
     #[test]
     fn an_inspect_failure_other_than_not_found_fails_the_scan() {
-        let err = plugin_toolkit::reactor::block_on(claims_from(
-            vec![summary("a")],
+        let err = claims_from(
+            vec![(
+                summary("a"),
+                Err(anyhow::anyhow!("Cannot connect to the Docker daemon")),
+            )],
             &BTreeMap::new(),
-            async |_: &str| Err(anyhow::anyhow!("Cannot connect to the Docker daemon")),
-        ))
+        )
         .unwrap_err();
         assert!(err.to_string().contains("Cannot connect"), "{err}");
     }

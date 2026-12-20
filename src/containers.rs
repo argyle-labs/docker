@@ -68,19 +68,18 @@ pub async fn restart(container: &str) -> anyhow::Result<String> {
     action(container, "restart").await
 }
 
-/// `docker inspect <container>` — returns the parsed JSON (an array of one).
+/// `docker inspect --type container <container>` — returns the parsed JSON (an array of one).
 pub async fn inspect(container: &str) -> anyhow::Result<Value> {
     if container.is_empty() {
         anyhow::bail!("missing 'container'");
     }
-    let out = super::run(&["inspect", container]).await?;
+    let out = super::run(&["inspect", "--type", "container", container]).await?;
     Ok(serde_json::from_str(&out)?)
 }
 
 /// Whether a docker CLI error means the container no longer exists.
 pub fn is_not_found(err: &anyhow::Error) -> bool {
-    let msg = err.to_string().to_lowercase();
-    msg.contains("no such object") || msg.contains("no such container")
+    err.to_string().to_lowercase().contains("no such container")
 }
 
 async fn action(container: &str, op: &str) -> anyhow::Result<String> {
@@ -345,9 +344,8 @@ mod tests {
     #[test]
     fn a_vanished_container_is_not_found() {
         for msg in [
-            "Error: No such object: 0123abcd",
             "Error response from daemon: No such container: 0123abcd",
-            "Error: no such container 0123abcd",
+            "Error: inspecting object: no such container 0123abcd",
         ] {
             assert!(is_not_found(&anyhow::anyhow!("{msg}")), "{msg}");
         }
@@ -358,6 +356,7 @@ mod tests {
         for msg in [
             "Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
             "permission denied while trying to connect to the Docker daemon socket",
+            "Error: No such image: 0123abcd",
         ] {
             assert!(!is_not_found(&anyhow::anyhow!("{msg}")), "{msg}");
         }

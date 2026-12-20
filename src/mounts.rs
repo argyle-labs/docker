@@ -308,33 +308,63 @@ pub fn host_mounts(proc: &impl Proc) -> Result<HostTable> {
 }
 
 /// A container's binds and its init pid (0 when stopped).
+#[derive(Debug)]
 struct Scanned {
     name: String,
     binds: Vec<Bind>,
     pid: i64,
 }
 
-/// Containers with bind mounts; ones removed mid-scan are skipped.
-async fn scan(all: bool) -> Result<Vec<Scanned>> {
-    let mut out = Vec::new();
+/// Containers with bind mounts, and those whose inspect failed for a reason
+/// other than their removal.
+#[derive(Debug, Default)]
+struct Scan {
+    found: Vec<Scanned>,
+    uninspectable: Vec<(String, plugin_toolkit::anyhow::Error)>,
+}
+
+impl Scan {
+    fn complete(self) -> Result<Vec<Scanned>> {
+        match self.uninspectable.into_iter().next() {
+            Some((name, e)) => Err(e.context(format!("inspecting container {name}"))),
+            None => Ok(self.found),
+        }
+    }
+}
+
+async fn scan(all: bool) -> Result<Scan> {
+    let mut inspected = Vec::new();
     for c in crate::containers::list(all).await? {
         let name = c.names.split(',').next().unwrap_or_default().to_owned();
-        let inspect = match crate::containers::inspect(&name).await {
+        let inspect = crate::containers::inspect(&name).await;
+        inspected.push((name, inspect));
+    }
+    Ok(scan_from(inspected))
+}
+
+/// Containers removed between the list and their inspect are skipped.
+fn scan_from(inspected: Vec<(String, Result<Value>)>) -> Scan {
+    let mut out = Scan::default();
+    for (name, inspect) in inspected {
+        let inspect = match inspect {
             Ok(inspect) => inspect,
             Err(e) if crate::containers::is_not_found(&e) => continue,
-            Err(e) => return Err(e),
+            Err(e) => {
+                out.uninspectable.push((name, e));
+                continue;
+            }
         };
         let obj = &inspect[0];
         let binds = binds(obj);
         if !binds.is_empty() {
-            out.push(Scanned {
+            out.found.push(Scanned {
                 name,
                 binds,
                 pid: obj["State"]["Pid"].as_i64().unwrap_or(0),
             });
         }
     }
-    Ok(out)
+    out
 }
 
 /// What [`check`] found: stale-bind findings, containers whose mount table
@@ -349,10 +379,18 @@ struct Checked {
 
 /// Judge each running container against `host`. Outside dockerd's pid
 /// namespace a container pid may name an unrelated process here, so nothing
-/// is read and every container is unreadable.
-fn check(scanned: Vec<Scanned>, host: &HostTable, proc: &impl Proc) -> Checked {
-    let mut out = Checked::default();
-    for s in scanned.into_iter().filter(|s| s.pid > 0) {
+/// is read and every container is unreadable, as is one that could not be
+/// inspected.
+fn check(scan: Scan, host: &HostTable, proc: &impl Proc) -> Checked {
+    let mut out = Checked {
+        unreadable: scan
+            .uninspectable
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+        ..Checked::default()
+    };
+    for s in scan.found.into_iter().filter(|s| s.pid > 0) {
         if !host.dockerd_ns {
             out.unreadable.push(s.name);
             continue;
@@ -789,6 +827,7 @@ async fn docker_mount_gate(
     let host = host_mounts(&HostProc)?;
     let scanned: Vec<(String, Vec<Bind>)> = scan(true)
         .await?
+        .complete()?
         .into_iter()
         .map(|s| (s.name, s.binds))
         .collect();
@@ -1040,8 +1079,8 @@ mod tests {
         assert!(!host_mounts(&no_ns).unwrap().dockerd_ns);
     }
 
-    fn scanned() -> Vec<Scanned> {
-        vec![
+    fn scanned() -> Scan {
+        let found = vec![
             Scanned {
                 name: "gone".into(),
                 binds: binds(&inspect()),
@@ -1057,7 +1096,62 @@ mod tests {
                 binds: binds(&inspect()),
                 pid: 7,
             },
+        ];
+        Scan {
+            found,
+            uninspectable: Vec::new(),
+        }
+    }
+
+    fn inspected() -> Vec<(String, Result<Value>)> {
+        vec![
+            ("sonarr".into(), Ok(json!([inspect()]))),
+            (
+                "vanished".into(),
+                Err(anyhow!(
+                    "Error response from daemon: No such container: vanished"
+                )),
+            ),
+            (
+                "broken".into(),
+                Err(anyhow!("Cannot connect to the Docker daemon")),
+            ),
         ]
+    }
+
+    #[test]
+    fn a_scan_skips_vanished_containers_and_keeps_failed_inspects() {
+        let scan = scan_from(inspected());
+        let found: Vec<&str> = scan.found.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(found, ["sonarr"]);
+        let uninspectable: Vec<&str> = scan.uninspectable.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(uninspectable, ["broken"]);
+    }
+
+    #[test]
+    fn the_check_lists_an_uninspectable_container_as_unreadable() {
+        let dockerd = HostTable {
+            mounts: parse_mountinfo(HOST),
+            dockerd_ns: true,
+        };
+        let c = check(scan_from(inspected()), &dockerd, &FakeProc::default());
+        assert_eq!(c.unreadable, ["broken"]);
+    }
+
+    #[test]
+    fn the_gate_fails_on_an_inspect_failure_other_than_removal() {
+        let err = scan_from(inspected()).complete().unwrap_err();
+        assert!(err.to_string().contains("broken"), "{err}");
+        assert!(format!("{err:#}").contains("Cannot connect"), "{err:#}");
+    }
+
+    #[test]
+    fn the_gate_skips_a_vanished_container() {
+        let scanned = scan_from(inspected().into_iter().take(2).collect())
+            .complete()
+            .unwrap();
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].name, "sonarr");
     }
 
     #[test]
