@@ -319,8 +319,10 @@ async fn scan(all: bool) -> Result<Vec<Scanned>> {
     let mut out = Vec::new();
     for c in crate::containers::list(all).await? {
         let name = c.names.split(',').next().unwrap_or_default().to_owned();
-        let Ok(inspect) = crate::containers::inspect(&name).await else {
-            continue;
+        let inspect = match crate::containers::inspect(&name).await {
+            Ok(inspect) => inspect,
+            Err(e) if crate::containers::is_not_found(&e) => continue,
+            Err(e) => return Err(e),
         };
         let obj = &inspect[0];
         let binds = binds(obj);
