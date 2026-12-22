@@ -206,19 +206,26 @@ mod tests {
 
     #[test]
     fn every_tool_taking_dry_run_lets_core_forward_it() {
-        use plugin_toolkit::dispatch;
-        let aware = dispatch::dry_run_aware_names();
-        let gated = dispatch::execute_gated_names();
-        assert!(aware.contains(&"docker.prune"), "{aware:?}");
-        for def in dispatch::mcp_definitions() {
-            let name = def["name"].as_str().unwrap_or_default();
-            if !name.starts_with("docker.") {
-                continue;
-            }
-            if def["inputSchema"]["properties"].get("dryRun").is_some() {
+        use plugin_toolkit::abi::{ToolDef, ToolFlag};
+        let manifest = plugin_toolkit::tool_manifest::manifest_for(
+            &plugin_toolkit::tool_registry::INVENTORY_DISPATCHER,
+            "docker.",
+        )
+        .unwrap();
+        let defs: Vec<ToolDef> = plugin_toolkit::serde_json::from_str(&manifest).unwrap();
+        let prune = defs.iter().find(|d| d.name == "docker.prune").unwrap();
+        assert!(prune.has(ToolFlag::DryRunAware), "{:?}", prune.flags);
+        for def in &defs {
+            let reads_dry_run = def
+                .input_schema
+                .get("properties")
+                .and_then(|p| p.get("dryRun"))
+                .is_some();
+            if reads_dry_run {
                 assert!(
-                    aware.contains(&name) || gated.contains(&name),
-                    "{name} reads dryRun but core refuses to forward it"
+                    def.has(ToolFlag::DryRunAware) || !def.has(ToolFlag::Ungated),
+                    "{} reads dryRun but core refuses to forward it",
+                    def.name
                 );
             }
         }

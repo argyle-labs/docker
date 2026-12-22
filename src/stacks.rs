@@ -2766,7 +2766,7 @@ mod tests {
             .unwrap();
         assert_eq!(project.sql_type, "TEXT");
         assert!(
-            !project.not_null,
+            !project.constraints.not_null,
             "core adds a nullable column to existing tables with ADD COLUMN"
         );
     }
