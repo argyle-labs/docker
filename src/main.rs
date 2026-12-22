@@ -30,5 +30,5 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
     for def in docker::deploy::backend_defs() {
         plugin = plugin.backend(def, Box::new(docker::deploy::dispatch));
     }
-    plugin.serve()
+    plugin.serve(&plugin_toolkit::tool_registry::INVENTORY_DISPATCHER)
 }

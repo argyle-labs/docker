@@ -15,7 +15,7 @@
 
 use std::sync::OnceLock;
 
-use plugin_toolkit::abi::{ColumnDef, TableDef};
+use plugin_toolkit::abi::{ColumnConstraints, ColumnDef, TableDef};
 use plugin_toolkit::contract::BoxFuture;
 use plugin_toolkit::contract::diagnostics::{
     DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome,
@@ -175,14 +175,20 @@ fn column(name: &str, sql_type: &str, not_null: bool) -> ColumnDef {
     ColumnDef {
         name: name.to_string(),
         sql_type: sql_type.to_string(),
-        not_null,
+        constraints: ColumnConstraints {
+            not_null,
+            primary_key: false,
+        },
         ..ColumnDef::default()
     }
 }
 
 fn key(name: &str) -> ColumnDef {
     ColumnDef {
-        primary_key: true,
+        constraints: ColumnConstraints {
+            not_null: true,
+            primary_key: true,
+        },
         ..column(name, "TEXT", true)
     }
 }
@@ -210,7 +216,11 @@ mod tests {
 
     #[test]
     fn host_update_is_not_a_tool() {
-        let manifest = plugin_toolkit::tool_manifest::manifest_for("docker.").unwrap();
+        let manifest = plugin_toolkit::tool_manifest::manifest_for(
+            &plugin_toolkit::tool_registry::INVENTORY_DISPATCHER,
+            "docker.",
+        )
+        .unwrap();
         assert!(manifest.contains("docker.stack_wait_healthy"), "{manifest}");
         assert!(!manifest.contains("host_update"), "{manifest}");
     }
