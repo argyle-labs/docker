@@ -45,7 +45,6 @@ path = "src/main.rs"
 # (#[orca_tool]), `db` (endpoint_resource! + db_op routed through core's one
 # connection), and `containers` (the RuntimeAdapter seam) — nothing else.
 plugin-toolkit = { version = "0.2.9-rc.7", registry = "gitea", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "containers"] }
-plugin-runtime = { version = "0.2.9-rc.7", registry = "gitea", package = "orca-plugin-runtime" }
 
 # The ONE domain dep this plugin owns: the Docker Engine client. Everything else
 # — reactor, process, io, stream, time — comes from orca's generic seams, so

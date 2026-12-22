@@ -335,7 +335,6 @@ dependencies = [
  "futures-core",
  "http",
  "libc",
- "orca-plugin-runtime",
  "orca-plugin-toolkit",
  "sha2 0.10.9",
  "tar",
@@ -361,7 +360,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1176,17 +1175,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "orca-plugin-runtime"
-version = "0.2.9-rc.7"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "ab9e0ae50af585a449a9c98e7b3630f049588a541e36579693d860e3b99b6615"
-dependencies = [
- "orca-plugin-toolkit",
- "orca-tool-registry",
- "orca-utils",
-]
-
-[[package]]
 name = "orca-plugin-toolkit"
 version = "0.2.9-rc.7"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
@@ -1475,7 +1463,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1860,7 +1848,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
