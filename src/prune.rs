@@ -2186,19 +2186,7 @@ mod tests {
 
     fn ctx_without_caller() -> ToolCtx {
         ToolCtx::new(std::sync::Arc::new(
-            plugin_toolkit::contract::config::Config {
-                anthropic_api_key: None,
-                lmstudio_url: String::new(),
-                ollama_url: String::new(),
-                default_model: plugin_toolkit::contract::config::Model::LMStudio {
-                    id: String::new(),
-                    url: String::new(),
-                },
-                app_dir: std::env::temp_dir(),
-                memory_root: std::env::temp_dir(),
-                db_path: std::env::temp_dir().join("orca-test.db"),
-                ports: Default::default(),
-            },
+            plugin_toolkit::contract::config::Config::under(&std::env::temp_dir()),
         ))
     }
 

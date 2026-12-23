@@ -1112,20 +1112,8 @@ mod tests {
     }
 
     fn test_ctx() -> ToolCtx {
-        use plugin_toolkit::contract::config::{Config, Model, Ports};
+        use plugin_toolkit::contract::config::Config;
         use std::sync::Arc;
-        ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: std::env::temp_dir(),
-            memory_root: std::env::temp_dir(),
-            db_path: std::env::temp_dir().join("orca-test.db"),
-            ports: Ports::default(),
-        }))
+        ToolCtx::new(Arc::new(Config::under(&std::env::temp_dir())))
     }
 }
