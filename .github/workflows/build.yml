@@ -5,15 +5,11 @@ name: Lint scripts
 # the install/update/backup tools orchestrate whenever they change.
 
 on:
-  push:
-    branches: [dev, stage, main]
-    paths:
-      - scripts/**
-      - .github/workflows/build.yml
   pull_request:
     branches: [dev, main]
     paths:
       - scripts/**
+      - .github/workflows/build.yml
 
 jobs:
   shellcheck:
