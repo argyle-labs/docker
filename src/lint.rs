@@ -7,8 +7,9 @@
 //! written literally in the file (interpolated, relative) is reported as not
 //! auto-fixable rather than guessed at.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
+use plugin_toolkit::path::contained_under;
 use plugin_toolkit::schemars::JsonSchema;
 use plugin_toolkit::serde::{Deserialize, Serialize};
 
@@ -126,13 +127,6 @@ pub fn ignored_overrides(dir: &Path, listed: &[String]) -> Vec<Finding> {
         .collect()
 }
 
-/// Whether `path` is `root` or below it, by whole components. A path with a
-/// `..` component is never under anything: it could climb back out.
-pub(crate) fn under(path: &str, root: &str) -> bool {
-    let p = Path::new(path);
-    !p.components().any(|c| c == Component::ParentDir) && p.starts_with(root)
-}
-
 fn canonical(path: &str) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| Path::new(path).components().collect())
 }
@@ -140,7 +134,9 @@ fn canonical(path: &str) -> PathBuf {
 /// Whether `candidate` is, contains or sits inside one of `bound`.
 pub fn is_taken(candidate: &Path, bound: &[String]) -> bool {
     let c = candidate.to_string_lossy();
-    bound.iter().any(|b| under(&c, b) || under(b, &c))
+    bound
+        .iter()
+        .any(|b| contained_under(&c, b) || contained_under(b, &c))
 }
 
 /// The same tail of `source` under a managed root, if it exists there:
@@ -218,11 +214,11 @@ pub fn audit(
                 let whole_root = roots
                     .iter()
                     .find(|r| present && canonical(r).starts_with(canonical(src)));
-                if whole_root.is_none() && SYSTEM_PREFIXES.iter().any(|p| under(src, p)) {
+                if whole_root.is_none() && SYSTEM_PREFIXES.iter().any(|p| contained_under(src, p)) {
                     continue;
                 }
-                let managed = roots.iter().any(|r| under(src, r));
-                let own = under(src, stack_dir);
+                let managed = roots.iter().any(|r| contained_under(src, r));
+                let own = contained_under(src, stack_dir);
                 let (kind, detail, proposed) = if !present {
                     // A missing path under a managed root is a mount that is
                     // down, not a path to move elsewhere.
@@ -786,15 +782,6 @@ mod tests {
         let v = f.iter().find(|f| f.id == "volume:app:data").unwrap();
         assert_eq!(v.current, "media_data");
         assert!(!v.fixable);
-    }
-
-    #[test]
-    fn under_compares_whole_components_and_refuses_dotdot() {
-        assert!(under("/mnt/data", "/mnt/data"));
-        assert!(under("/mnt/data/x", "/mnt/data/"));
-        assert!(!under("/mnt/database", "/mnt/data"));
-        assert!(!under("/mnt/data/../../etc", "/mnt/data"));
-        assert!(!under("/mnt/../", "/mnt"));
     }
 
     #[test]
