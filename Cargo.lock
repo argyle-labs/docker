@@ -171,17 +171,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
-name = "chacha20"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.3.2",
- "rand_core",
-]
-
-[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -360,7 +349,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -523,7 +512,6 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
- "rand_core",
 ]
 
 [[package]]
@@ -877,15 +865,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
-name = "lock_api"
-version = "0.4.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
-dependencies = [
- "scopeguard",
-]
-
-[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1005,9 +984,8 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "orca-acquisition"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "b107795ba766f0e3a78ff9cb64dc61218b0be0826376e13e065d91d0298fc3d0"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "orca-contract",
  "orca-utils",
@@ -1018,9 +996,8 @@ dependencies = [
 
 [[package]]
 name = "orca-container-runtime"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "1f5e976091ce7aa75a975805ee3d4d87bef8a7532280ff27be918dc050cfeffa"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "orca-contract",
  "orca-derive",
@@ -1034,15 +1011,15 @@ dependencies = [
 
 [[package]]
 name = "orca-contract"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "555268f865023cd64050582490f5360d03207ab9405f9e7e97bd798e8963fc80"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "anyhow",
  "async-trait",
  "include_dir",
  "orca-derive",
  "orca-env",
+ "orca-scrub",
  "orca-utils",
  "schemars",
  "serde",
@@ -1052,9 +1029,8 @@ dependencies = [
 
 [[package]]
 name = "orca-deploy-target"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "a1a9039168bb90b2ab217f559a5d36f152ade16f390fd0028c7a3bb49ff41d54"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "async-trait",
  "orca-plugin-abi",
@@ -1067,9 +1043,8 @@ dependencies = [
 
 [[package]]
 name = "orca-derive"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "9403e0329cc3fd2a3fc3172f08daafb67d2729d4b65f0e10bfd24702ae05d5d4"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "orca-derive-support",
  "proc-macro2",
@@ -1079,9 +1054,8 @@ dependencies = [
 
 [[package]]
 name = "orca-derive-resource"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "793481893131a50b166054c8ae0557bccb8a45b9c420e0921fd41098a90a0f50"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "orca-derive-support",
  "proc-macro2",
@@ -1091,9 +1065,8 @@ dependencies = [
 
 [[package]]
 name = "orca-derive-support"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "45ef4a93aeac6cc8ad976e7de1daabd48c44e2ac555b28c4f332169e44029114"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1103,9 +1076,8 @@ dependencies = [
 
 [[package]]
 name = "orca-derive-tool"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "f5090780598c52b467384b2d47619a4f065dca364d63cdaba0c8fd999a5bd9b4"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "orca-derive-support",
  "orca-verb-shape",
@@ -1116,18 +1088,16 @@ dependencies = [
 
 [[package]]
 name = "orca-env"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "a1071f9cd1229e24147501368df30ece181a954acb10c6081dc4f100aa1b7251"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "orca-utils",
 ]
 
 [[package]]
 name = "orca-macro-runtime"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "3d25da0eec26479209b541a3499491befa0aa72c76114f8f9e8190705fd64d39"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1147,9 +1117,8 @@ dependencies = [
 
 [[package]]
 name = "orca-media"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "7e327e0e77c6c89832e54d510b76581f76b4955848eb593896ac45ce641cc6c9"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "num-traits",
  "orca-derive",
@@ -1163,9 +1132,8 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-abi"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "7d63e52d79a56372e15315064091b1db1b3a0ec77ad542e3a7281b5b46a3e3f3"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "schemars",
  "serde",
@@ -1173,9 +1141,8 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-proto"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "9789c98d06dde547be5ad8db15b2b2471bfabaeee56f0512e446b080c10be482"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "orca-plugin-abi",
  "serde",
@@ -1185,9 +1152,8 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-toolkit"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "6da6aaf771858b1a41847348dbd79c5b00aca3674afcb89e80e9b73c228a916e"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1206,10 +1172,12 @@ dependencies = [
  "orca-media",
  "orca-plugin-abi",
  "orca-plugin-proto",
+ "orca-scrub",
  "orca-service",
  "orca-storage",
  "orca-tool-registry",
  "orca-utils",
+ "orca-wire",
  "rustix",
  "schemars",
  "serde",
@@ -1221,10 +1189,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-scrub"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
+dependencies = [
+ "orca-utils",
+ "regex-lite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "orca-service"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "7ee106a5b97bb4125b943bd1f3be9e5d5db98ca734169dae07ecfcc9b7163d3f"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "orca-contract",
  "orca-deploy-target",
@@ -1238,9 +1216,8 @@ dependencies = [
 
 [[package]]
 name = "orca-storage"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "cf3ab7c2f0b23afdf519de7be605b87e30a64cb697192f814eda7f38f9f838a6"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "orca-derive",
  "orca-utils",
@@ -1252,9 +1229,8 @@ dependencies = [
 
 [[package]]
 name = "orca-tool-registry"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "971c80c90e82882b70c8a6390214237491e0e900f4a934d66dfb2bb467dcfe73"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "anyhow",
  "clap",
@@ -1262,7 +1238,9 @@ dependencies = [
  "inventory",
  "orca-contract",
  "orca-plugin-abi",
+ "orca-scrub",
  "orca-utils",
+ "orca-wire",
  "schemars",
  "serde",
  "serde_json",
@@ -1272,18 +1250,13 @@ dependencies = [
 
 [[package]]
 name = "orca-utils"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "7093ff45ea4c72bb1e0c716e180127f65dc0231a5c0247ba71b58770c33dd58c"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "clap",
  "libc",
  "nix",
- "orca-derive",
- "rand",
- "regex-lite",
  "rustix",
  "schemars",
  "serde",
@@ -1292,7 +1265,6 @@ dependencies = [
  "subtle",
  "sysinfo",
  "tempfile",
- "thiserror",
  "time",
  "tokio",
  "tracing",
@@ -1303,31 +1275,20 @@ dependencies = [
 
 [[package]]
 name = "orca-verb-shape"
-version = "0.2.9-rc.13"
-source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "ee52a083cb50f3d20dcda5fd130f52be37859016f21c95217c94161e7f79925f"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 
 [[package]]
-name = "parking_lot"
-version = "0.12.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
+name = "orca-wire"
+version = "0.2.1-rc.21"
+source = "git+https://github.com/argyle-labs/orca?branch=main#4420d8a58a5f144d992c90b3aa45d957d7e07131"
 dependencies = [
- "lock_api",
- "parking_lot_core",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
-dependencies = [
- "cfg-if",
- "libc",
- "redox_syscall",
- "smallvec",
- "windows-link",
+ "anyhow",
+ "clap",
+ "orca-utils",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1380,32 +1341,6 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
-
-[[package]]
-name = "rand"
-version = "0.10.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
-dependencies = [
- "chacha20",
- "getrandom 0.4.4",
- "rand_core",
-]
-
-[[package]]
-name = "rand_core"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
-
-[[package]]
-name = "redox_syscall"
-version = "0.5.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
-dependencies = [
- "bitflags",
-]
 
 [[package]]
 name = "ref-cast"
@@ -1474,7 +1409,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1565,12 +1500,6 @@ dependencies = [
  "serde_derive_internals",
  "syn 3.0.10",
 ]
-
-[[package]]
-name = "scopeguard"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "security-framework"
@@ -1852,7 +1781,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1933,7 +1862,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
