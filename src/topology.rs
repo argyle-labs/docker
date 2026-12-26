@@ -148,6 +148,8 @@ fn claims_from(
             labels,
             service_role,
             service_identity,
+            // Core mints the stack uuidv7 at ingest, keyed by `service_identity`.
+            stack_uuid: None,
             state,
             // Left empty: the inventory layer mints the stable uuidv7 identity
             // (docker's hex id is a descriptive field, not an identity).
