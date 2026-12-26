@@ -491,27 +491,12 @@ pub fn env_values(env: &str) -> Vec<String> {
 /// `***`. Compose interpolates `.env` values into the config it prints and
 /// echoes them in its errors.
 pub fn redact(text: &str, values: &[String]) -> String {
-    let escaped: Vec<String> = values
+    let values: Vec<&str> = values
         .iter()
-        .filter_map(|v| {
-            let quoted = plugin_toolkit::serde_json::to_string(v).ok()?;
-            let inner = &quoted[1..quoted.len() - 1];
-            (inner != v).then(|| inner.to_string())
-        })
-        .collect();
-    let mut values: Vec<&str> = values
-        .iter()
-        .chain(&escaped)
         .map(String::as_str)
         .filter(|v| v.chars().count() >= MIN_REDACTED_LEN)
         .collect();
-    // Longest first, so a value inside another does not leave the rest of
-    // the longer one showing.
-    values.sort_by_key(|v| std::cmp::Reverse(v.len()));
-    values.dedup();
-    values.iter().fold(text.to_string(), |out, v| {
-        out.replace(v, plugin_toolkit::scrub::REDACTED)
-    })
+    plugin_toolkit::scrub::redact_values(text, &values)
 }
 
 /// `compose config` of `compose` (its files, env files and project name) as
@@ -2427,7 +2412,7 @@ mod tests {
             assert!(row.compose_path(&r.roots).is_err(), "{dir}");
             assert!(row.compose(&r.roots).is_err(), "{dir}");
             assert!(row.read_env(&r.roots).is_none(), "{dir}");
-            assert_eq!(row.redact("TOKEN=abcd", &r.roots), "TOKEN=abcd", "{dir}");
+            assert_eq!(row.redact("NAME=abcd", &r.roots), "NAME=abcd", "{dir}");
         }
     }
 
