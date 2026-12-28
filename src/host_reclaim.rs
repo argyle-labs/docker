@@ -305,11 +305,11 @@ fn canonical(dir: &Path) -> PathBuf {
     dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
 }
 
-async fn owners(docker: &Docker) -> Owners {
+async fn owners(docker: &Docker) -> Result<Owners> {
     let mut out = Owners::default();
-    let roots = crate::stacks::allowed_roots().unwrap_or_default();
+    let roots = crate::stacks::allowed_roots().map_err(|e| anyhow!("stack roots: {e}"))?;
     let mut known = Vec::new();
-    for row in crate::stacks::list().unwrap_or_default() {
+    for row in crate::stacks::list().map_err(|e| anyhow!("managed stacks: {e}"))? {
         let project = row.project_name();
         out.managed.insert(project.clone(), row.name.clone());
         known.push(canonical(Path::new(&row.dir)));
@@ -349,7 +349,7 @@ async fn owners(docker: &Docker) -> Owners {
         }
     }
     swarm(docker, &mut out).await;
-    out
+    Ok(out)
 }
 
 async fn discovered(
@@ -798,6 +798,12 @@ async fn untag_and_remove(
     id: &str,
     tags: &[String],
 ) -> std::result::Result<(), bollard::errors::Error> {
+    if image_has_containers(docker, id).await? {
+        return Err(bollard::errors::Error::DockerResponseServerError {
+            status_code: 409,
+            message: "a container uses this image".to_owned(),
+        });
+    }
     let opts = || Some(RemoveImageOptionsBuilder::new().force(false).build());
     for tag in tags {
         timed(async { docker.remove_image(tag, opts(), None).await.map(drop) }).await?;
@@ -808,6 +814,21 @@ async fn untag_and_remove(
         }) => Ok(()),
         other => other,
     }
+}
+
+async fn image_has_containers(
+    docker: &Docker,
+    id: &str,
+) -> std::result::Result<bool, bollard::errors::Error> {
+    let filters = HashMap::from([("ancestor".to_owned(), vec![id.to_owned()])]);
+    let opts = ListContainersOptionsBuilder::new()
+        .all(true)
+        .filters(&filters)
+        .build();
+    plugin_toolkit::time::timeout(CALL_TIMEOUT, docker.list_containers(Some(opts)))
+        .await
+        .unwrap_or(Err(bollard::errors::Error::RequestTimeoutError))
+        .map(|found| !found.is_empty())
 }
 
 async fn remove_image(
@@ -1102,7 +1123,7 @@ impl HostReclaimProvider for DockerReclaim {
         Box::pin(async move {
             let docker = self.docker()?;
             let engine = Engine::read(&docker).await?;
-            Ok(inventory_of(engine, owners(&docker).await))
+            Ok(inventory_of(engine, owners(&docker).await?))
         })
     }
 
