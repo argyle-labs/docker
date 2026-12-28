@@ -41,7 +41,7 @@ pub fn pin(reference: &str, repo_digests: &[String]) -> std::result::Result<Stri
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct PinnedImage {
     pub service: String,
     pub container: String,
@@ -56,7 +56,7 @@ pub struct PinnedImage {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct StackManifest {
     pub stack: String,
     pub images: Vec<PinnedImage>,

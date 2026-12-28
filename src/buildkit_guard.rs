@@ -953,7 +953,6 @@ pub struct DockerBuildkitGuardArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone)]
 pub struct BuildkitGuardReport {
     pub policy: String,
     pub applied: bool,

@@ -2024,7 +2024,6 @@ pub struct DockerStackAllowArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerStackAllowOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -2258,7 +2257,6 @@ pub struct DockerStackAdoptArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct AdoptRefusal {
     pub name: String,
     pub reason: String,
@@ -2266,7 +2264,6 @@ pub struct AdoptRefusal {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerStackAdoptOutput {
     pub dry_run: bool,
     pub adopted: Vec<DockerStackAllowOutput>,
@@ -2347,7 +2344,6 @@ pub struct DockerStackGrantsArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerStackGrantsOutput {
     pub name: String,
     pub grants: Vec<String>,
@@ -2488,7 +2484,6 @@ pub struct DockerStackAdoptContainerArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerStackAdoptContainerOutput {
     #[orca(description = "true: nothing was changed; everything below is the plan.")]
     pub dry_run: bool,

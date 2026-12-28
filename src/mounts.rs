@@ -135,7 +135,7 @@ pub fn binds(inspect: &Value) -> Vec<Bind> {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct BindFinding {
     pub source: String,
     pub destination: String,
@@ -206,7 +206,6 @@ pub struct DockerMountCheckArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone)]
 pub struct ContainerMounts {
     pub container: String,
     pub binds: Vec<BindFinding>,
@@ -214,7 +213,6 @@ pub struct ContainerMounts {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerMountCheckOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -786,7 +784,6 @@ pub struct DockerMountGateArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerMountGateOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,

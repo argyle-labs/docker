@@ -53,7 +53,7 @@ pub fn volume_owner(v: &Volume, mounts: &HashMap<String, String>) -> Option<Stri
 
 #[orca_struct]
 #[orca(description = "Unlabeled resources attributed to one owner.")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub struct OwnerGroup {
     #[orca(description = "Compose project or `orca.stack`, or `(unknown)`.")]
     pub owner: String,
@@ -63,7 +63,7 @@ pub struct OwnerGroup {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub struct LabelAudit {
     pub groups: Vec<OwnerGroup>,
     #[orca(description = "Unlabeled resources across all groups.")]

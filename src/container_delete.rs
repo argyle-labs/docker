@@ -28,7 +28,7 @@ pub struct DockerContainerDeleteArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct ContainerDeleteOutput {
     pub executed: bool,
     pub id: String,

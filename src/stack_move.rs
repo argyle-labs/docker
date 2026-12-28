@@ -797,7 +797,7 @@ pub struct DockerStackMoveExportArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct PlannedContainer {
     pub name: String,
     pub service: String,
@@ -810,7 +810,7 @@ pub struct PlannedContainer {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct StackMoveExportOutput {
     pub executed: bool,
     pub stack: String,
@@ -1057,7 +1057,7 @@ pub struct DockerStackMoveImportArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct StackMoveImportOutput {
     pub executed: bool,
     pub stack: String,
@@ -1419,7 +1419,7 @@ pub struct DockerStackMoveFinishArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct StackMoveFinishOutput {
     pub executed: bool,
     pub stack: String,

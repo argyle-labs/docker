@@ -17,7 +17,7 @@ const TOOL: &str = "docker.stack_relocate";
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct StackBinding {
     pub service: String,
     pub source: String,
@@ -28,7 +28,7 @@ pub struct StackBinding {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct StackBindings {
     pub stack: String,
     pub dir: String,
@@ -93,7 +93,7 @@ pub struct DockerStackBindingsArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct StackBindingsOutput {
     pub stacks: Vec<StackBindings>,
 }
@@ -132,7 +132,7 @@ async fn docker_stack_bindings(
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct Rewrite {
     pub file: String,
     pub line: usize,
@@ -380,7 +380,7 @@ pub struct DockerStackRelocateArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct RelocateOutput {
     pub executed: bool,
     pub stack: String,

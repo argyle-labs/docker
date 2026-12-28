@@ -77,7 +77,7 @@ pub enum VolumeKind {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct VolumeEntry {
     pub name: String,
     #[orca(description = "The compose key (`com.docker.compose.volume`).")]
@@ -109,7 +109,7 @@ pub struct VolumeEntry {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct VolumeManifest {
     pub stack: String,
     pub volumes: Vec<VolumeEntry>,
@@ -117,7 +117,7 @@ pub struct VolumeManifest {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct Skipped {
     pub name: String,
     pub kind: VolumeKind,
@@ -451,7 +451,7 @@ pub struct DockerStackVolumesExportArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct StackVolumesExportOutput {
     pub executed: bool,
     pub stack: String,
@@ -774,7 +774,7 @@ pub enum ImportAction {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct PlannedVolume {
     pub name: String,
     pub action: ImportAction,
@@ -782,7 +782,7 @@ pub struct PlannedVolume {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct ImportFinding {
     pub name: String,
     pub message: String,
@@ -790,7 +790,7 @@ pub struct ImportFinding {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct StackVolumesImportOutput {
     pub executed: bool,
     pub stack: String,

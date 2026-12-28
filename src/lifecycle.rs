@@ -181,7 +181,6 @@ pub struct DockerInstallArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerInstallOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -250,7 +249,6 @@ pub struct DockerEngineUpdateArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerEngineUpdateOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -329,7 +327,6 @@ pub struct DockerBackupArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerBackupOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -439,7 +436,6 @@ pub struct DockerRestoreArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerRestoreOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,

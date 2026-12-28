@@ -101,7 +101,7 @@ pub fn deep_merge(base: &mut Value, patch: &Value) {
 }
 
 #[orca_struct]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub struct DaemonConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_mirrors: Option<Vec<String>>,
@@ -243,7 +243,7 @@ fn unraid_brackets(config: &Map<String, Value>) -> Result<()> {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct KeyChange {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -397,7 +397,7 @@ fn merged(base: &Map<String, Value>, patch: &DaemonConfigPatch) -> Map<String, V
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct FileWrite {
     pub path: String,
     pub before: String,
@@ -834,7 +834,6 @@ pub struct DockerDaemonConfigArgs {}
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DaemonConfigDetail {
     #[orca(description = "`unraid`, `systemd`, `openrc` or `other`.")]
     pub host: String,
@@ -986,7 +985,6 @@ pub struct DockerDaemonConfigUpdateArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DaemonConfigUpdateOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,

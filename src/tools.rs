@@ -395,7 +395,6 @@ pub struct DockerListArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerListOutput {
     pub endpoints: Vec<Runtime>,
     #[orca(description = "Opaque cursor for the next page, or absent on the last page.")]
@@ -439,7 +438,6 @@ pub struct DockerDetailArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerDetailOutput {
     pub endpoint: Runtime,
     #[orca(
@@ -526,7 +524,6 @@ pub struct DockerCreateArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerCreateOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -657,7 +654,6 @@ pub struct DockerUpdateArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerUpdateOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -771,7 +767,6 @@ pub struct DockerDeleteArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerDeleteOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
