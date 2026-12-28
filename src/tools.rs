@@ -51,7 +51,7 @@ const DELETE_TOOL: &str = "docker.delete";
     description = "A registered runtime as stored: the shared `endpoints` row joined with its `runtime_settings` row."
 )]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct Runtime {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
