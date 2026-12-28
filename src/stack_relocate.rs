@@ -15,9 +15,7 @@ use crate::stacks::{self, StackDir, StackRow};
 
 const TOOL: &str = "docker.stack_relocate";
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct StackBinding {
     pub service: String,
     pub source: String,
@@ -26,9 +24,7 @@ pub struct StackBinding {
     pub inside_stack_dir: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct StackBindings {
     pub stack: String,
     pub dir: String,
@@ -91,9 +87,7 @@ pub struct DockerStackBindingsArgs {
     pub stack: Option<String>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct StackBindingsOutput {
     pub stacks: Vec<StackBindings>,
 }
@@ -130,9 +124,7 @@ async fn docker_stack_bindings(
     Ok(StackBindingsOutput { stacks: out })
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct Rewrite {
     pub file: String,
     pub line: usize,
@@ -378,9 +370,7 @@ pub struct DockerStackRelocateArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct RelocateOutput {
     pub executed: bool,
     pub stack: String,
@@ -585,7 +575,6 @@ async fn relocate(args: &DockerStackRelocateArgs) -> Result<RelocateOutput> {
     domain = "docker",
     verb = "stack_relocate",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_stack_relocate(

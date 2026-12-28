@@ -30,8 +30,8 @@ use plugin_toolkit::schemars::JsonSchema;
 use plugin_toolkit::serde::{Deserialize, Serialize};
 
 use crate::compose_config::ComposeConfig;
+use crate::labels::{COMPOSE_PROJECT_LABEL, COMPOSE_VOLUME_LABEL};
 use crate::ownership::COMPOSE_SERVICE_LABEL;
-use crate::prune::{COMPOSE_PROJECT_LABEL, COMPOSE_VOLUME_LABEL};
 
 const TABLE: &str = "volume_policies";
 

@@ -12,9 +12,7 @@ pub struct DockerPathWritableArgs {
     pub path: String,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct PathWritableOutput {
     pub path: String,
     pub writable: bool,

@@ -7,9 +7,7 @@ use bollard::Docker;
 use bollard::query_parameters::{ListNetworksOptions, ListVolumesOptions};
 use plugin_toolkit::prelude::*;
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(Default, PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", default, eq)]
 pub struct EngineResources {
     #[orca(description = "Sorted.")]
     pub volumes: Vec<String>,
@@ -53,8 +51,7 @@ pub struct DockerEngineResourcesArgs {}
     description = "**Every volume and network name on this docker engine.** Lets another plugin (dockge's ownership labeller) check what exists before labelling compose resources. Read-only; admin.",
     domain = "docker",
     verb = "engine_resources",
-    role = "admin",
-    execute_gated = false
+    role = "admin"
 )]
 async fn docker_engine_resources(
     _args: DockerEngineResourcesArgs,

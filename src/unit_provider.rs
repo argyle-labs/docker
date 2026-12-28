@@ -2403,7 +2403,7 @@ async fn owning_stack(docker: &bollard::Docker, container: &str) -> Result<Stack
     let member = match label(crate::labels::STACK) {
         Some(stack) => stack == row.name,
         None => match (
-            label(crate::prune::COMPOSE_PROJECT_LABEL),
+            label(crate::labels::COMPOSE_PROJECT_LABEL),
             row.compose(&crate::stacks::allowed_roots()?),
         ) {
             (Some(project), Ok(compose)) => compose.project_name().await.ok() == Some(project),

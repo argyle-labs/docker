@@ -1,9 +1,8 @@
 //! The admin gate and `dry_run` opt-in shared by this plugin's mutating tools.
 //!
-//! Mutating tools set `execute_gated = false` and own their `dry_run` flag, so
-//! the dry run can list the exact items a call would touch. Opting out of the
-//! central gate also opts out of the role check orca runs inside it, so every
-//! mutating tool calls [`require_admin`], dry run included.
+//! Mutating tools own their `dry_run` flag, so the dry run can list the exact
+//! items a call would touch, and call [`require_admin`] on every call, dry run
+//! included.
 
 use std::collections::BTreeSet;
 

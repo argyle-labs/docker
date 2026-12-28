@@ -7,7 +7,6 @@
 //! No bollard yet. When a real Engine API call site lands (exec streaming,
 //! event subscription) we'll add a third layer rather than retro-fitting.
 
-pub mod buildkit_guard;
 #[allow(clippy::disallowed_methods)]
 pub mod cgroup;
 pub mod compose;
@@ -24,6 +23,7 @@ pub mod engine_state;
 mod exec;
 pub mod execute;
 pub mod fsat;
+pub mod host_reclaim;
 pub mod image_ref;
 pub mod image_update;
 #[allow(clippy::disallowed_methods)]
@@ -40,7 +40,6 @@ pub mod normalize;
 pub mod ownership;
 pub mod path_writable;
 pub mod policy;
-pub mod prune;
 pub mod registration;
 pub mod runtime_adapter;
 pub mod stack_health;
@@ -213,8 +212,6 @@ mod tests {
         )
         .unwrap();
         let defs: Vec<ToolDef> = plugin_toolkit::serde_json::from_str(&manifest).unwrap();
-        let prune = defs.iter().find(|d| d.name == "docker.prune").unwrap();
-        assert!(prune.has(ToolFlag::DryRunAware), "{:?}", prune.flags);
         for def in &defs {
             let reads_dry_run = def
                 .input_schema

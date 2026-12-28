@@ -21,7 +21,7 @@ use bollard::query_parameters::{InspectContainerOptionsBuilder, ListContainersOp
 use plugin_toolkit::prelude::*;
 
 use crate::image_ref::repository;
-use crate::prune::COMPOSE_PROJECT_LABEL;
+use crate::labels::COMPOSE_PROJECT_LABEL;
 use crate::stacks::{Discovery, StackRow};
 
 pub const COMPOSE_SERVICE_LABEL: &str = "com.docker.compose.service";
@@ -580,8 +580,7 @@ fn require_docker(absent: bool) -> Result<()> {
     description = "**Check every container on the host for image updates**: each registered stack, each compose project discovered from container labels (`source` says which, or `conflict`/`unreadable`/`unmatched` with the reason in `error` while its services are still reported from their containers), and each container outside any compose project under `standalone`. Per service (running or stopped; one-off containers excluded), the local and registry digests of its image and whether they differ. A registry lookup that fails reports `updateAvailable: null` with the error, never \"up to date\". `basis` says whether the comparison was against a multi-platform index or a single-platform manifest; an index can change without this platform's image changing. Private registries authenticate with the secret `registry.<host>.auth` (`username:password`, host as in `ghcr.io` or `docker.io`); without one they report the access error. Each unpinned tag is a registry manifest lookup per run, which may count against Docker Hub's rate limit for anonymous and free accounts. Changes nothing.",
     domain = "docker",
     verb = "image_status",
-    role = "read",
-    execute_gated = false
+    role = "read"
 )]
 async fn docker_image_status(args: DockerImageStatusArgs, _ctx: &ToolCtx) -> Result<ImageStatus> {
     require_docker(crate::tools::docker_absent()?)?;

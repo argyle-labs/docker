@@ -11,7 +11,7 @@ use bollard::query_parameters::{InspectContainerOptionsBuilder, ListContainersOp
 use plugin_toolkit::prelude::*;
 
 use crate::image_ref::{repository, written_repository};
-use crate::prune::COMPOSE_PROJECT_LABEL;
+use crate::labels::COMPOSE_PROJECT_LABEL;
 
 const TOOL: &str = "docker.stack_manifest";
 const COMPOSE_SERVICE_LABEL: &str = "com.docker.compose.service";
@@ -39,9 +39,7 @@ pub fn pin(reference: &str, repo_digests: &[String]) -> std::result::Result<Stri
     }
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct PinnedImage {
     pub service: String,
     pub container: String,
@@ -54,9 +52,7 @@ pub struct PinnedImage {
     pub problem: Option<String>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct StackManifest {
     pub stack: String,
     pub images: Vec<PinnedImage>,
@@ -196,8 +192,7 @@ pub struct DockerStackManifestArgs {
     description = "**What moving a stack to another host must carry**: each service's image pinned by the digest this host runs (`repo@sha256:…`), so the target never pulls a newer `:latest`. Images with no registry digest (built locally) are reported, not guessed. Read-only.",
     domain = "docker",
     verb = "stack_manifest",
-    role = "admin",
-    execute_gated = false
+    role = "admin"
 )]
 async fn docker_stack_manifest(
     args: DockerStackManifestArgs,

@@ -857,7 +857,7 @@ pub async fn collision(docker: &Docker, project: &str, name: &str) -> Option<Str
                 .config
                 .as_ref()
                 .and_then(|c| c.labels.as_ref())
-                .and_then(|l| l.get(crate::prune::COMPOSE_PROJECT_LABEL));
+                .and_then(|l| l.get(crate::labels::COMPOSE_PROJECT_LABEL));
             (owner.map(String::as_str) != Some(project)).then(|| {
                 format!("container name '{name}' is already used on this host outside stack project '{project}'; set container_name in the compose file")
             })

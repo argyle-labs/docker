@@ -37,9 +37,7 @@ pub enum Readiness {
     Stopped,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct ContainerReadiness {
     pub service: String,
     pub container: String,
@@ -48,9 +46,7 @@ pub struct ContainerReadiness {
     pub detail: String,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct StackHealth {
     pub stack: String,
     #[orca(description = "Every container is `ready` or `done` (and there is at least one).")]
@@ -182,8 +178,7 @@ pub struct DockerStackWaitHealthyArgs {
     description = "**Wait for a stack to come up healthy**: polls every container of the compose project until all are running and passing their healthcheck (or declare none), or the timeout (at most 25 s) passes. One-shot containers that exited 0 count as done. Reports each container's readiness and the time waited; re-poll while `ready` is false to wait longer. Read-only.",
     domain = "docker",
     verb = "stack_wait_healthy",
-    role = "admin",
-    execute_gated = false
+    role = "admin"
 )]
 async fn docker_stack_wait_healthy(
     args: DockerStackWaitHealthyArgs,

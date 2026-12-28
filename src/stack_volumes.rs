@@ -30,8 +30,8 @@ use plugin_toolkit::prelude::*;
 
 use crate::engine_state::{self, Limits};
 use crate::image_ref::written_repository;
+use crate::labels::{COMPOSE_PROJECT_LABEL, COMPOSE_VOLUME_LABEL};
 use crate::lifecycle::{in_backup_root, open_archive};
-use crate::prune::{COMPOSE_PROJECT_LABEL, COMPOSE_VOLUME_LABEL};
 use crate::volume_coverage::{HELPER_IMAGE, STAGING_DIR, VolumeArtifact, engine_volumes};
 
 const EXPORT_TOOL: &str = "docker.stack_volumes_export";
@@ -75,9 +75,7 @@ pub enum VolumeKind {
     Foreign,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct VolumeEntry {
     pub name: String,
     #[orca(description = "The compose key (`com.docker.compose.volume`).")]
@@ -107,17 +105,13 @@ pub struct VolumeEntry {
     pub problem: Option<String>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct VolumeManifest {
     pub stack: String,
     pub volumes: Vec<VolumeEntry>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct Skipped {
     pub name: String,
     pub kind: VolumeKind,
@@ -449,9 +443,7 @@ pub struct DockerStackVolumesExportArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct StackVolumesExportOutput {
     pub executed: bool,
     pub stack: String,
@@ -589,7 +581,6 @@ pub async fn export(
     domain = "docker",
     verb = "stack_volumes_export",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_stack_volumes_export(
@@ -772,25 +763,19 @@ pub enum ImportAction {
     Keep,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct PlannedVolume {
     pub name: String,
     pub action: ImportAction,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct ImportFinding {
     pub name: String,
     pub message: String,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct StackVolumesImportOutput {
     pub executed: bool,
     pub stack: String,
@@ -1459,7 +1444,6 @@ pub async fn import(
     domain = "docker",
     verb = "stack_volumes_import",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_stack_volumes_import(

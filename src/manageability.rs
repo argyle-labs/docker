@@ -13,7 +13,7 @@ use bollard::query_parameters::{InspectContainerOptionsBuilder, ListContainersOp
 use plugin_toolkit::prelude::*;
 
 use crate::labels;
-use crate::prune::COMPOSE_PROJECT_LABEL;
+use crate::labels::COMPOSE_PROJECT_LABEL;
 
 const TOOL: &str = "docker.manageability_audit";
 pub const GAP_HEALTHCHECK: &str = "healthcheck";
@@ -24,9 +24,7 @@ pub const GAP_EXEC: &str = "exec";
 /// images have no shell, so a bare `true` is the fallback.
 const EXEC_PROBES: &[&[&str]] = &[&["sh", "-c", ":"], &["true"]];
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct ContainerContract {
     pub container: String,
     #[orca(description = "Compose project or `orca.stack`, when present.")]
@@ -96,9 +94,7 @@ pub fn judge(c: &ContainerInspectResponse) -> ContainerContract {
     }
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct ManageabilityAudit {
     #[orca(description = "Containers with at least one gap.")]
     pub failing: Vec<ContainerContract>,
@@ -235,8 +231,7 @@ pub struct DockerManageabilityAuditArgs {
     description = "**Audit the container manageability contract**: every running container must declare a healthcheck (its own or its image's), carry compose or `orca.stack` provenance, and pin its timezone (`TZ` or an `/etc/localtime` bind). With `exec_probe`, also proves an exec path by running a no-op inside each, concurrently within a 25 s budget; containers not probed in time are listed in `unprobed`. Lists containers with gaps. Changes nothing; `execProbe` only starts a short-lived process in each container. Admin.",
     domain = "docker",
     verb = "manageability_audit",
-    role = "admin",
-    execute_gated = false
+    role = "admin"
 )]
 async fn docker_manageability_audit(
     args: DockerManageabilityAuditArgs,

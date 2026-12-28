@@ -20,9 +20,7 @@ const PROBE_IMAGE: &str = "debian:stable-slim";
 /// Covers pulling the probe image on a slow link; a wedged engine fails it.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct CgroupAssessment {
     pub in_lxc: bool,
     pub cgroup_v2: bool,
@@ -110,8 +108,7 @@ pub struct DockerHostProbeArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerHostProbeOutput {
     pub healthy: bool,
     pub cgroup: CgroupAssessment,
@@ -183,7 +180,6 @@ async fn docker_stdout(args: &[&str]) -> std::result::Result<String, String> {
     verb = "host_probe",
     local_only = true,
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_host_probe(
@@ -307,8 +303,7 @@ pub struct DockerHostPrepareArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerHostPrepareOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -329,7 +324,6 @@ pub struct DockerHostPrepareOutput {
     verb = "host_prepare",
     local_only = true,
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_host_prepare(

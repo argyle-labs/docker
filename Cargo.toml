@@ -65,6 +65,7 @@ flate2 = "1"
 # The path an open descriptor refers to (F_GETPATH / /proc/self/fd), to
 # confirm the archive read is the one inside the backup root.
 libc = "0.2"
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 # A private unlinked copy of a volume archive to verify and upload from.
 tempfile = "3"
 # Hashes volume artifacts as they stream out of a stack archive.

@@ -2022,8 +2022,7 @@ pub struct DockerStackAllowArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerStackAllowOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -2050,7 +2049,6 @@ pub struct DockerStackAllowOutput {
     domain = "docker",
     verb = "stack_allow",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_stack_allow(
@@ -2255,15 +2253,13 @@ pub struct DockerStackAdoptArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct AdoptRefusal {
     pub name: String,
     pub reason: String,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerStackAdoptOutput {
     pub dry_run: bool,
     pub adopted: Vec<DockerStackAllowOutput>,
@@ -2280,7 +2276,6 @@ pub struct DockerStackAdoptOutput {
     domain = "docker",
     verb = "stack_adopt",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_stack_adopt(
@@ -2342,8 +2337,7 @@ pub struct DockerStackGrantsArgs {
     pub name: String,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerStackGrantsOutput {
     pub name: String,
     pub grants: Vec<String>,
@@ -2482,8 +2476,7 @@ pub struct DockerStackAdoptContainerArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerStackAdoptContainerOutput {
     #[orca(description = "true: nothing was changed; everything below is the plan.")]
     pub dry_run: bool,
@@ -2586,7 +2579,6 @@ async fn write_and_register(
     domain = "docker",
     verb = "stack_adopt_container",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_stack_adopt_container(
@@ -5311,7 +5303,6 @@ mod tests {
     fn stack_allow_is_admin_only_on_the_dry_run_and_execute() {
         fn admin_self_gated<T: OrcaToolDef>() {
             assert_eq!(T::REQUIRED_ROLE, "admin");
-            assert!(!T::EXECUTE_GATED);
         }
         admin_self_gated::<DockerStackAllow>();
         for ctx in crate::test_support::non_admins() {

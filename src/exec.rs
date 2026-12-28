@@ -15,23 +15,6 @@ pub(crate) async fn wait_exit(docker: &Docker, id: &str, polls: u32) -> Result<O
     Ok(None)
 }
 
-pub(crate) async fn wait_exit_until(
-    docker: &Docker,
-    id: &str,
-    deadline: std::time::Instant,
-) -> Result<Option<i64>> {
-    loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        match plugin_toolkit::time::timeout(left.max(POLL), exited(docker, id)).await {
-            Some(Ok(Some(code))) => return Ok(Some(code)),
-            Some(Err(e)) => return Err(e),
-            None => return Ok(None),
-            Some(Ok(None)) if left.is_zero() => return Ok(None),
-            Some(Ok(None)) => plugin_toolkit::time::sleep(POLL.min(left)).await,
-        }
-    }
-}
-
 async fn exited(docker: &Docker, id: &str) -> Result<Option<i64>> {
     let inspected = docker
         .inspect_exec(id)

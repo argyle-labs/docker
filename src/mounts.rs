@@ -133,9 +133,7 @@ pub fn binds(inspect: &Value) -> Vec<Bind> {
         .collect()
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct BindFinding {
     pub source: String,
     pub destination: String,
@@ -204,15 +202,13 @@ pub struct DockerMountCheckArgs {
     pub items: Vec<String>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct ContainerMounts {
     pub container: String,
     pub binds: Vec<BindFinding>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerMountCheckOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -445,7 +441,6 @@ pub fn select(
     verb = "mount_check",
     local_only = true,
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_mount_check(
@@ -782,8 +777,7 @@ pub struct DockerMountGateArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerMountGateOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -817,7 +811,6 @@ pub struct DockerMountGateOutput {
     verb = "mount_gate",
     local_only = true,
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_mount_gate(

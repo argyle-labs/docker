@@ -179,8 +179,7 @@ pub struct DockerInstallArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerInstallOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -201,7 +200,6 @@ pub struct DockerInstallOutput {
     verb = "install",
     local_only = true,
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_install(args: DockerInstallArgs, ctx: &ToolCtx) -> Result<DockerInstallOutput> {
@@ -247,8 +245,7 @@ pub struct DockerEngineUpdateArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerEngineUpdateOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -269,7 +266,6 @@ pub struct DockerEngineUpdateOutput {
     verb = "engine_update",
     local_only = true,
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_engine_update(
@@ -325,8 +321,7 @@ pub struct DockerBackupArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerBackupOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -350,7 +345,6 @@ pub struct DockerBackupOutput {
     verb = "backup",
     local_only = true,
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_backup(args: DockerBackupArgs, ctx: &ToolCtx) -> Result<DockerBackupOutput> {
@@ -434,8 +428,7 @@ pub struct DockerRestoreArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerRestoreOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -456,7 +449,6 @@ pub struct DockerRestoreOutput {
     verb = "restore",
     local_only = true,
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_restore(args: DockerRestoreArgs, ctx: &ToolCtx) -> Result<DockerRestoreOutput> {
@@ -559,7 +551,6 @@ mod tests {
         // does not enforce for plugin tools.
         fn admin_self_gated<T: OrcaToolDef>() {
             assert_eq!(T::REQUIRED_ROLE, "admin", "{}", T::NAME);
-            assert!(!T::EXECUTE_GATED, "{}", T::NAME);
         }
         admin_self_gated::<DockerInstall>();
         admin_self_gated::<DockerEngineUpdate>();
