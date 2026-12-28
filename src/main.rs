@@ -19,7 +19,6 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
         docker::daemon_config::privileged_ops().serve_stdin();
     }
     let mut plugin = Plugin::named("docker")
-        .version(env!("CARGO_PKG_VERSION"))
         .tools(["docker."])
         .schema_json(docker::registration::schema_json())
         .container_runtime(docker::runtime_adapter::DockerAdapter::new())
