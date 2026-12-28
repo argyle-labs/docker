@@ -26,9 +26,7 @@ pub struct DockerContainerDeleteArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct ContainerDeleteOutput {
     pub executed: bool,
     pub id: String,
@@ -124,7 +122,6 @@ pub async fn apply(
     domain = "docker",
     verb = "container_delete",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_container_delete(

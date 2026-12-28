@@ -29,8 +29,8 @@ use plugin_toolkit::secrets::{self, ResolveSecret, SecretRef};
 use plugin_toolkit::serde_json::{self, Map, Value};
 
 use crate::engine_state;
+use crate::labels::COMPOSE_PROJECT_LABEL;
 use crate::lifecycle::{in_backup_root, open_archive};
-use crate::prune::COMPOSE_PROJECT_LABEL;
 use crate::stack_health::{self, StackHealth};
 use crate::stack_manifest::{self, containers_of};
 use crate::stack_pull::{self, Pin};
@@ -795,9 +795,7 @@ pub struct DockerStackMoveExportArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct PlannedContainer {
     pub name: String,
     pub service: String,
@@ -808,9 +806,7 @@ pub struct PlannedContainer {
     pub secret_env: Vec<String>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct StackMoveExportOutput {
     pub executed: bool,
     pub stack: String,
@@ -994,7 +990,6 @@ pub async fn export(
     domain = "docker",
     verb = "stack_move_export",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_stack_move_export(
@@ -1055,9 +1050,7 @@ pub struct DockerStackMoveImportArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct StackMoveImportOutput {
     pub executed: bool,
     pub stack: String,
@@ -1352,7 +1345,6 @@ fn health_timeout(requested: Option<u64>) -> Duration {
     domain = "docker",
     verb = "stack_move_import",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_stack_move_import(
@@ -1417,9 +1409,7 @@ pub struct DockerStackMoveFinishArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct StackMoveFinishOutput {
     pub executed: bool,
     pub stack: String,
@@ -1533,7 +1523,6 @@ pub async fn finish(
     domain = "docker",
     verb = "stack_move_finish",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_stack_move_finish(

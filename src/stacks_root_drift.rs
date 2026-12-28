@@ -13,9 +13,7 @@ use plugin_toolkit::prelude::*;
 pub const WORKING_DIR_LABEL: &str = "com.docker.compose.project.working_dir";
 const ENGINE_BUDGET: Duration = Duration::from_secs(3);
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct StacksRootDrift {
     pub configured: Vec<String>,
     #[orca(description = "Parent dirs of every live project working dir.")]

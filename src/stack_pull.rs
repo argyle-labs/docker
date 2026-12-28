@@ -74,9 +74,7 @@ pub enum FindingKind {
     TagFailed,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct PullFinding {
     pub image: String,
     pub pinned: String,
@@ -84,9 +82,7 @@ pub struct PullFinding {
     pub message: String,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct StackPullOutput {
     pub executed: bool,
     #[orca(description = "`image=pinned` pairs pulled and tagged (execute), or that would be.")]
@@ -97,9 +93,7 @@ pub struct StackPullOutput {
     pub plan: Vec<PlannedPin>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq)]
+#[orca_struct(rename_all = "camelCase", eq)]
 pub struct PlannedPin {
     pub image: String,
     pub pinned: String,
@@ -197,7 +191,6 @@ pub struct DockerStackPullPinnedArgs {
     domain = "docker",
     verb = "stack_pull_pinned",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_stack_pull_pinned(

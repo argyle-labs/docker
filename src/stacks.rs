@@ -1313,7 +1313,7 @@ pub fn from_labels_claimed(
         let Some(labels) = c.labels.as_ref() else {
             continue;
         };
-        let Some(project) = labels.get(crate::prune::COMPOSE_PROJECT_LABEL) else {
+        let Some(project) = labels.get(crate::labels::COMPOSE_PROJECT_LABEL) else {
             continue;
         };
         let entry = groups.entry(project).or_default();
@@ -1378,7 +1378,7 @@ fn canonical_in_roots(dir: &str, roots: &[String]) -> Option<PathBuf> {
 pub async fn discover(docker: &bollard::Docker) -> Result<Vec<Discovery>> {
     let filters = std::collections::HashMap::from([(
         "label",
-        vec![crate::prune::COMPOSE_PROJECT_LABEL.to_string()],
+        vec![crate::labels::COMPOSE_PROJECT_LABEL.to_string()],
     )]);
     let containers = docker
         .list_containers(Some(

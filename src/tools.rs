@@ -46,12 +46,11 @@ const CREATE_TOOL: &str = "docker.create";
 const UPDATE_TOOL: &str = "docker.update";
 const DELETE_TOOL: &str = "docker.delete";
 
-#[orca_struct]
-#[orca(
+#[orca_struct(
+    partial_eq,
+    rename_all = "camelCase",
     description = "A registered runtime as stored: the shared `endpoints` row joined with its `runtime_settings` row."
 )]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq)]
 pub struct Runtime {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -378,8 +377,7 @@ pub(crate) fn validate_discovery_roots(roots: &[String]) -> Result<()> {
 // docker.list / docker.detail — read the registry
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(args, rename_all = "camelCase")]
 pub struct DockerListArgs {
     #[orca(description = "Max runtimes to return this page (clamped to [1, 200]; default 50).")]
     #[arg(long)]
@@ -393,8 +391,7 @@ pub struct DockerListArgs {
     pub cursor: Option<String>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerListOutput {
     pub endpoints: Vec<Runtime>,
     #[orca(description = "Opaque cursor for the next page, or absent on the last page.")]
@@ -436,8 +433,7 @@ pub struct DockerDetailArgs {
     pub name: String,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerDetailOutput {
     pub endpoint: Runtime,
     #[orca(
@@ -470,8 +466,7 @@ async fn docker_detail(args: DockerDetailArgs, _ctx: &ToolCtx) -> Result<DockerD
 // docker.create — register a runtime
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(args, rename_all = "camelCase")]
 pub struct DockerCreateArgs {
     #[arg(long)]
     pub name: String,
@@ -522,8 +517,7 @@ pub struct DockerCreateArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerCreateOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -541,7 +535,6 @@ pub struct DockerCreateOutput {
     domain = "docker",
     verb = "create",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 pub(crate) async fn docker_create(
@@ -599,8 +592,7 @@ pub(crate) async fn docker_create(
 // docker.update — patch a registered runtime
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(args, rename_all = "camelCase")]
 pub struct DockerUpdateArgs {
     #[arg(long)]
     pub name: String,
@@ -652,8 +644,7 @@ pub struct DockerUpdateArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerUpdateOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -672,7 +663,6 @@ pub struct DockerUpdateOutput {
     domain = "docker",
     verb = "update",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 pub(crate) async fn docker_update(
@@ -754,8 +744,7 @@ pub(crate) async fn docker_update(
 // docker.delete — deregister a runtime
 // ═══════════════════════════════════════════════════════════════════════════
 
-#[orca_struct(args)]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(args, rename_all = "camelCase")]
 pub struct DockerDeleteArgs {
     #[arg(long)]
     pub name: String,
@@ -765,8 +754,7 @@ pub struct DockerDeleteArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DockerDeleteOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -783,7 +771,6 @@ pub struct DockerDeleteOutput {
     domain = "docker",
     verb = "delete",
     role = "admin",
-    execute_gated = false,
     dry_run_aware = true
 )]
 async fn docker_delete(args: DockerDeleteArgs, ctx: &ToolCtx) -> Result<DockerDeleteOutput> {
@@ -1084,7 +1071,6 @@ mod registry_tests {
     fn registry_writes_are_admin_only_and_own_their_execute_flag() {
         fn admin_self_gated<T: OrcaToolDef>() {
             assert_eq!(T::REQUIRED_ROLE, "admin", "{}", T::NAME);
-            assert!(!T::EXECUTE_GATED, "{}", T::NAME);
         }
         admin_self_gated::<DockerCreate>();
         admin_self_gated::<DockerUpdate>();

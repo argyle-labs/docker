@@ -24,6 +24,10 @@ pub const ICON_URL: &str = "orca.icon_url";
 pub const WEB_UI_URL: &str = "orca.web_ui_url";
 pub const UPDATE_AVAILABLE: &str = "orca.update_available";
 
+pub const ANONYMOUS_VOLUME_LABEL: &str = "com.docker.volume.anonymous";
+pub const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
+pub const COMPOSE_VOLUME_LABEL: &str = "com.docker.compose.volume";
+
 /// This plugin's `orca.owner` value.
 pub const OWNER_DOCKER: &str = "docker";
 

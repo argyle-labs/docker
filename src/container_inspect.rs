@@ -63,18 +63,14 @@ pub struct DockerContainerInspectArgs {
     pub container: String,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct EnvVar {
     pub name: String,
     pub value: String,
     pub redacted: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct PortMapping {
     pub container_port: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,9 +79,7 @@ pub struct PortMapping {
     pub host_port: Option<String>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct MountInfo {
     #[serde(rename = "type")]
     pub kind: String,
@@ -96,9 +90,7 @@ pub struct MountInfo {
     pub volume_name: Option<String>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct SensitiveBind {
     pub source: String,
     pub class: String,
@@ -106,18 +98,14 @@ pub struct SensitiveBind {
     pub basis: String,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct RestartInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maximum_retry_count: Option<i64>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct DeviceRequestInfo {
     pub driver: String,
     pub count: i64,
@@ -126,18 +114,14 @@ pub struct DeviceRequestInfo {
     pub capabilities: Vec<Vec<String>>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct DeviceInfo {
     pub path_on_host: String,
     pub path_in_container: String,
     pub cgroup_permissions: String,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct HealthcheckInfo {
     pub test: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,18 +134,14 @@ pub struct HealthcheckInfo {
     pub start_period_ns: Option<i64>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct UlimitInfo {
     pub name: String,
     pub soft: i64,
     pub hard: i64,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct ContainerInspectOutput {
     pub id: String,
     pub name: String,
@@ -220,9 +200,7 @@ pub struct ContainerInspectOutput {
     pub dns: Vec<String>,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq, Eq, Default)]
+#[orca_struct(rename_all = "camelCase", eq, default)]
 pub struct ContainerComposeOutput {
     pub service: String,
     pub yaml: String,
@@ -1501,7 +1479,6 @@ fn client() -> Result<Docker> {
     domain = "docker",
     verb = "container_inspect",
     role = "read",
-    execute_gated = false,
     tool_callable = true
 )]
 async fn docker_container_inspect(
@@ -1516,8 +1493,7 @@ async fn docker_container_inspect(
     description = "**Inspect a container, unfiltered**: `docker.container_inspect` with real env values, command, entrypoint, healthcheck test, host paths (mount sources, device host paths, working dir), compose project path labels, DNS servers and `extraHosts` addresses. Still masked: secret-looking label values (listed in `redactedLabels`) and credentials in log option values. Admin only; not callable through `tool.call`. Read-only.",
     domain = "docker",
     verb = "container_inspect_raw",
-    role = "admin",
-    execute_gated = false
+    role = "admin"
 )]
 async fn docker_container_inspect_raw(
     args: DockerContainerInspectArgs,
@@ -1532,8 +1508,7 @@ async fn docker_container_inspect_raw(
     description = "**Render a container as a Compose service** by name or id. Secret-looking env values become `${NAME}` references; bind-mount sources become `${SECRET_SOURCE_…}` references unless an admin calls directly. Read-only.",
     domain = "docker",
     verb = "container_compose",
-    role = "read",
-    execute_gated = false
+    role = "read"
 )]
 async fn docker_container_compose(
     args: DockerContainerInspectArgs,

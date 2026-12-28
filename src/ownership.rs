@@ -43,7 +43,7 @@ use crate::Compose;
 use crate::compose::ORCA_FILE;
 use crate::compose_config::ComposeConfig;
 use crate::labels::{self, Labels, OWNER_DOCKER};
-use crate::prune::{COMPOSE_PROJECT_LABEL, COMPOSE_VOLUME_LABEL};
+use crate::labels::{COMPOSE_PROJECT_LABEL, COMPOSE_VOLUME_LABEL};
 use crate::stacks::StackRow;
 
 pub const COMPOSE_SERVICE_LABEL: &str = "com.docker.compose.service";

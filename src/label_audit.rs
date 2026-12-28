@@ -12,7 +12,7 @@ use bollard::query_parameters::{
 use plugin_toolkit::prelude::*;
 
 use crate::labels;
-use crate::prune::COMPOSE_PROJECT_LABEL;
+use crate::labels::COMPOSE_PROJECT_LABEL;
 
 /// Networks the engine creates itself; nothing deploys them.
 const BUILTIN_NETWORKS: &[&str] = &["bridge", "host", "none"];
@@ -51,9 +51,12 @@ pub fn volume_owner(v: &Volume, mounts: &HashMap<String, String>) -> Option<Stri
     label_owner(&v.labels).or_else(|| mounts.get(&v.name).cloned())
 }
 
-#[orca_struct]
-#[orca(description = "Unlabeled resources attributed to one owner.")]
-#[derive(Default, PartialEq, Eq)]
+#[orca_struct(
+    verbatim,
+    eq,
+    default,
+    description = "Unlabeled resources attributed to one owner."
+)]
 pub struct OwnerGroup {
     #[orca(description = "Compose project or `orca.stack`, or `(unknown)`.")]
     pub owner: String,
@@ -62,8 +65,7 @@ pub struct OwnerGroup {
     pub networks: Vec<String>,
 }
 
-#[orca_struct]
-#[derive(Default, PartialEq, Eq)]
+#[orca_struct(verbatim, default, eq)]
 pub struct LabelAudit {
     pub groups: Vec<OwnerGroup>,
     #[orca(description = "Unlabeled resources across all groups.")]
@@ -188,8 +190,7 @@ pub struct DockerLabelAuditArgs {}
     description = "**Audit ownership labels**: every container, volume and network on this host without `orca.managed`, grouped by inferred owner (`orca.stack` or the compose project label, else the container that mounts or attaches it). Read-only; admin, since it inventories every resource on the host.",
     domain = "docker",
     verb = "label_audit",
-    role = "admin",
-    execute_gated = false
+    role = "admin"
 )]
 async fn docker_label_audit(_args: DockerLabelAuditArgs, ctx: &ToolCtx) -> Result<LabelAudit> {
     crate::execute::require_admin("docker.label_audit", ctx)?;

@@ -100,8 +100,7 @@ pub fn deep_merge(base: &mut Value, patch: &Value) {
     }
 }
 
-#[orca_struct]
-#[derive(Default, PartialEq, Eq)]
+#[orca_struct(verbatim, default, eq)]
 pub struct DaemonConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_mirrors: Option<Vec<String>>,
@@ -241,9 +240,7 @@ fn unraid_brackets(config: &Map<String, Value>) -> Result<()> {
     Ok(())
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq)]
+#[orca_struct(rename_all = "camelCase", partial_eq)]
 pub struct KeyChange {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -395,9 +392,7 @@ fn merged(base: &Map<String, Value>, patch: &DaemonConfigPatch) -> Map<String, V
     m
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
-#[derive(PartialEq)]
+#[orca_struct(rename_all = "camelCase", partial_eq)]
 pub struct FileWrite {
     pub path: String,
     pub before: String,
@@ -832,8 +827,7 @@ fn scrub_change(c: KeyChange) -> KeyChange {
 #[orca_struct(args)]
 pub struct DockerDaemonConfigArgs {}
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DaemonConfigDetail {
     #[orca(description = "`unraid`, `systemd`, `openrc` or `other`.")]
     pub host: String,
@@ -861,7 +855,6 @@ pub struct DaemonConfigDetail {
     verb = "daemon_config",
     local_only = true,
     role = "admin",
-    execute_gated = false,
     reaches = ["privileged.apply"]
 )]
 async fn docker_daemon_config(
@@ -983,8 +976,7 @@ pub struct DockerDaemonConfigUpdateArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[serde(rename_all = "camelCase")]
+#[orca_struct(rename_all = "camelCase")]
 pub struct DaemonConfigUpdateOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -1028,7 +1020,6 @@ pub struct DaemonConfigUpdateOutput {
     verb = "daemon_config_update",
     local_only = true,
     role = "admin",
-    execute_gated = false,
     reaches = ["privileged.apply"],
     dry_run_aware = true
 )]
@@ -1951,7 +1942,7 @@ start_docker(){
     #[test]
     fn execute_is_the_default_and_restart_is_opt_in() {
         let args: DockerDaemonConfigUpdateArgs =
-            plugin_toolkit::serde_json::from_value(json!({"registry_mirrors": ["https://m"]}))
+            plugin_toolkit::serde_json::from_value(json!({"registryMirrors": ["https://m"]}))
                 .unwrap();
         assert!(!args.dry_run && !args.restart);
         let args: DockerDaemonConfigUpdateArgs =
