@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use bollard::Docker;
 use bollard::models::{
-    BuildCache, ContainerSummary, ContainerSummaryStateEnum, ImageSummary, LocalNodeState, Network,
-    SystemDataUsageResponse, Volume,
+    BuildCache, ContainerSummary, ContainerSummaryStateEnum, HostConfig, ImageSummary,
+    LocalNodeState, Network, SystemDataUsageResponse, Volume,
 };
 use bollard::query_parameters::{
     DataUsageOptionsBuilder, InspectContainerOptions, ListContainersOptionsBuilder,
@@ -81,21 +81,32 @@ fn bytes(n: i64) -> Option<u64> {
 fn items<T: plugin_toolkit::serde::de::DeserializeOwned>(
     raw: Option<Vec<plugin_toolkit::serde_json::Value>>,
     what: &str,
-    warnings: &mut Vec<String>,
-) -> Vec<T> {
-    let raw = raw.unwrap_or_default();
-    let total = raw.len();
-    let parsed: Vec<T> = raw
+) -> Result<Vec<T>> {
+    raw.unwrap_or_default()
         .into_iter()
-        .filter_map(|v| plugin_toolkit::serde_json::from_value(v).ok())
-        .collect();
-    if parsed.len() < total {
-        warnings.push(format!(
-            "{} of {total} {what} records could not be read",
-            total - parsed.len()
-        ));
-    }
-    parsed
+        .map(|v| {
+            plugin_toolkit::serde_json::from_value(v)
+                .map_err(|e| anyhow!("a {what} record could not be read: {e}"))
+        })
+        .collect()
+}
+
+fn dependencies(host: Option<&HostConfig>) -> Vec<String> {
+    let Some(host) = host else {
+        return Vec::new();
+    };
+    host.network_mode
+        .as_deref()
+        .and_then(|m| m.strip_prefix("container:"))
+        .into_iter()
+        .chain(
+            host.volumes_from
+                .iter()
+                .flatten()
+                .filter_map(|v| v.split(':').next()),
+        )
+        .map(str::to_owned)
+        .collect()
 }
 
 #[derive(Debug, Default)]
@@ -107,70 +118,66 @@ pub struct Engine {
     pub build_cache: Vec<BuildCache>,
     pub finished_at: HashMap<String, i64>,
     pub tagged_at: HashMap<String, i64>,
+    pub links: Vec<(String, String)>,
     pub warnings: Vec<String>,
 }
 
 impl Engine {
-    fn from_df(df: SystemDataUsageResponse) -> Self {
-        let mut warnings = Vec::new();
-        let containers = items(
-            df.container_usage.and_then(|u| u.items),
-            "container",
-            &mut warnings,
-        );
-        let images = items(df.image_usage.and_then(|u| u.items), "image", &mut warnings);
-        let volumes = items(
-            df.volume_usage.and_then(|u| u.items),
-            "volume",
-            &mut warnings,
-        );
-        let build_cache = items(
-            df.build_cache_usage.and_then(|u| u.items),
-            "build cache",
-            &mut warnings,
-        );
-        Self {
-            containers,
-            images,
-            volumes,
-            build_cache,
-            warnings,
+    fn from_df(df: SystemDataUsageResponse) -> Result<Self> {
+        Ok(Self {
+            containers: items(df.container_usage.and_then(|u| u.items), "container")?,
+            images: items(df.image_usage.and_then(|u| u.items), "image")?,
+            volumes: items(df.volume_usage.and_then(|u| u.items), "volume")?,
+            build_cache: items(df.build_cache_usage.and_then(|u| u.items), "build cache")?,
             ..Self::default()
-        }
+        })
+    }
+
+    async fn df(docker: &Docker) -> Result<Self> {
+        Self::from_df(
+            call(
+                "engine disk usage",
+                docker.df(Some(DataUsageOptionsBuilder::new().verbose(true).build())),
+            )
+            .await?,
+        )
     }
 
     async fn read(docker: &Docker) -> Result<Self> {
-        let df = call(
-            "engine disk usage",
-            docker.df(Some(DataUsageOptionsBuilder::new().verbose(true).build())),
-        )
-        .await?;
-        let mut engine = Self::from_df(df);
+        let mut engine = Self::df(docker).await?;
         engine.networks = call(
             "list networks",
             docker.list_networks(None::<ListNetworksOptions>),
         )
         .await?;
         for c in &engine.containers {
-            let stopped = matches!(
-                c.state,
-                Some(ContainerSummaryStateEnum::EXITED | ContainerSummaryStateEnum::DEAD)
-            );
-            let Some(id) = c.id.as_deref().filter(|_| stopped) else {
+            let Some(id) = c.id.as_deref() else {
                 continue;
             };
-            match call(
-                "inspect container",
+            let inspected = plugin_toolkit::time::timeout(
+                CALL_TIMEOUT,
                 docker.inspect_container(id, None::<InspectContainerOptions>),
             )
             .await
-            {
-                Ok(i) => {
-                    if let Some(t) = epoch(i.state.and_then(|s| s.finished_at).as_deref()) {
-                        engine.finished_at.insert(id.to_owned(), t);
-                    }
-                }
-                Err(e) => engine.warnings.push(e.to_string()),
+            .unwrap_or(Err(bollard::errors::Error::RequestTimeoutError));
+            let i = match inspected {
+                Ok(i) => i,
+                Err(bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404, ..
+                }) => continue,
+                Err(e) => return Err(anyhow!("inspect container {id}: {e}")),
+            };
+            let name = container_name(c);
+            engine.links.extend(
+                dependencies(i.host_config.as_ref())
+                    .into_iter()
+                    .map(|target| (name.clone(), target)),
+            );
+            if container_state(c) != ResourceState::Stopped {
+                continue;
+            }
+            if let Some(t) = epoch(i.state.and_then(|s| s.finished_at).as_deref()) {
+                engine.finished_at.insert(id.to_owned(), t);
             }
         }
         for i in engine.images.iter().filter(|i| !tags(i).is_empty()) {
@@ -194,6 +201,7 @@ pub struct Owners {
     pub managed: HashMap<String, String>,
     pub unreadable: HashMap<String, String>,
     pub images: Vec<(String, String)>,
+    pub unknown_images: Vec<(String, String)>,
     pub volumes: HashMap<String, String>,
     pub networks: HashMap<String, String>,
     pub warnings: Vec<String>,
@@ -217,6 +225,19 @@ impl Owners {
         self.unreadable.insert(project.to_owned(), why);
     }
 
+    fn unread(&mut self, project: &str, u: Unread) {
+        for image in u
+            .raw
+            .as_deref()
+            .map(crate::compose::parse_stack_images)
+            .into_iter()
+            .flatten()
+        {
+            self.unknown_images.push((image, project.to_owned()));
+        }
+        self.unreadable(project, u.why);
+    }
+
     async fn read(
         &mut self,
         dir: &Path,
@@ -226,7 +247,7 @@ impl Owners {
     ) {
         match config(dir, compose).await {
             Ok(raw) => self.absorb(&raw, who),
-            Err(why) => self.unreadable(project, why),
+            Err(u) => self.unread(project, u),
         }
     }
 
@@ -237,21 +258,39 @@ impl Owners {
         if let Some(stack) = labels.get(crate::labels::STACK) {
             return (OwnerKind::Stack, Some(stack.clone()), None);
         }
-        let Some(project) = labels.get(COMPOSE_PROJECT_LABEL) else {
-            return (OwnerKind::Unowned, None, None);
-        };
+        match labels.get(COMPOSE_PROJECT_LABEL) {
+            Some(project) => self.project_owner(project),
+            None => (OwnerKind::Unowned, None, None),
+        }
+    }
+
+    fn project_owner(&self, project: &str) -> (OwnerKind, Option<String>, Option<String>) {
         if let Some(stack) = self.managed.get(project) {
             return (OwnerKind::Stack, Some(stack.clone()), None);
         }
         match self.unreadable.get(project) {
             Some(why) => (
                 OwnerKind::Unknown,
-                Some(project.clone()),
+                Some(project.to_owned()),
                 Some(format!(
                     "compose project {project} could not be read: {why}"
                 )),
             ),
-            None => (OwnerKind::Project, Some(project.clone()), None),
+            None => (OwnerKind::Project, Some(project.to_owned()), None),
+        }
+    }
+}
+
+struct Unread {
+    why: String,
+    raw: Option<String>,
+}
+
+impl Unread {
+    fn because(e: impl std::fmt::Display) -> Self {
+        Self {
+            why: e.to_string(),
+            raw: None,
         }
     }
 }
@@ -259,17 +298,20 @@ impl Owners {
 async fn config(
     dir: &Path,
     compose: &crate::compose::Compose,
-) -> std::result::Result<String, String> {
-    let args = crate::stacks::config_args(dir, compose).map_err(|e| e.to_string())?;
+) -> std::result::Result<String, Unread> {
+    let args = crate::stacks::config_args(dir, compose).map_err(Unread::because)?;
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let (raw, stderr) = crate::run_with_stderr(&argv)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(Unread::because)?;
     let unset = unset_variables(&stderr);
     if unset.is_empty() {
         Ok(raw)
     } else {
-        Err(format!("unset variables {}", unset.join(", ")))
+        Err(Unread {
+            why: format!("unset variables {}", unset.join(", ")),
+            raw: Some(raw),
+        })
     }
 }
 
@@ -345,7 +387,7 @@ async fn owners(docker: &Docker) -> Result<Owners> {
                 let project = crate::compose::parse_project_name(&raw).unwrap_or(fallback);
                 out.absorb(&raw, &format!("project {project}"));
             }
-            Err(why) => out.unreadable(&fallback, why),
+            Err(u) => out.unread(&fallback, u),
         }
     }
     swarm(docker, &mut out).await;
@@ -441,14 +483,29 @@ fn sorted(labels: HashMap<String, String>) -> BTreeMap<String, String> {
 
 #[derive(Default)]
 struct Users {
+    containers: HashMap<String, Vec<String>>,
     images: HashMap<String, Vec<String>>,
     volumes: HashMap<String, Vec<String>>,
     networks: HashMap<String, Vec<String>>,
 }
 
-fn users(containers: &[ContainerSummary]) -> Users {
+fn referenced_by(c: &ContainerSummary, target: &str) -> bool {
+    c.id.as_deref().is_some_and(|id| id.starts_with(target)) || container_name(c) == target
+}
+
+fn users(e: &Engine) -> Users {
     let mut u = Users::default();
-    for c in containers {
+    for (user, target) in &e.links {
+        for id in e
+            .containers
+            .iter()
+            .filter(|c| referenced_by(c, target))
+            .filter_map(|c| c.id.clone())
+        {
+            u.containers.entry(id).or_default().push(user.clone());
+        }
+    }
+    for c in &e.containers {
         let name = container_name(c);
         if let Some(image) = &c.image_id {
             u.images
@@ -522,7 +579,7 @@ fn running(mut r: ReclaimResource) -> ReclaimResource {
     r
 }
 
-fn containers(e: &Engine, owners: &Owners) -> Vec<ReclaimResource> {
+fn containers(e: &Engine, owners: &Owners, users: &Users) -> Vec<ReclaimResource> {
     e.containers
         .iter()
         .filter_map(|c| {
@@ -532,6 +589,7 @@ fn containers(e: &Engine, owners: &Owners) -> Vec<ReclaimResource> {
             r.created_at = c.created;
             r.last_used_at = e.finished_at.get(&id).copied();
             r.unique_bytes = c.size_rw.and_then(bytes);
+            r.in_use_by = users.containers.get(&id).cloned().unwrap_or_default();
             Some(running(owned(
                 r,
                 owners,
@@ -539,6 +597,33 @@ fn containers(e: &Engine, owners: &Owners) -> Vec<ReclaimResource> {
             )))
         })
         .collect()
+}
+
+fn refers(image: &str, i: &ImageSummary) -> bool {
+    image == i.id || ImageRef::parse(image).matches(&i.repo_tags, &i.repo_digests)
+}
+
+fn unknown_owner(
+    e: &Engine,
+    owners: &Owners,
+    i: &ImageSummary,
+) -> Option<(OwnerKind, Option<String>, Option<String>)> {
+    let by_container = e
+        .containers
+        .iter()
+        .filter(|c| {
+            c.image_id.as_deref() == Some(i.id.as_str())
+                || c.image.as_deref().is_some_and(|image| refers(image, i))
+        })
+        .map(|c| owners.owner(&c.labels.clone().unwrap_or_default()));
+    let by_config = owners
+        .unknown_images
+        .iter()
+        .filter(|(image, _)| refers(image, i))
+        .map(|(_, project)| owners.project_owner(project));
+    by_container
+        .chain(by_config)
+        .find(|(kind, _, _)| *kind == OwnerKind::Unknown)
 }
 
 fn images(e: &Engine, owners: &Owners, users: &Users) -> Vec<ReclaimResource> {
@@ -557,10 +642,7 @@ fn images(e: &Engine, owners: &Owners, users: &Users) -> Vec<ReclaimResource> {
                 owners
                     .images
                     .iter()
-                    .filter(|(image, _)| {
-                        *image == i.id
-                            || ImageRef::parse(image).matches(&i.repo_tags, &i.repo_digests)
-                    })
+                    .filter(|(image, _)| refers(image, i))
                     .map(|(_, who)| who.clone()),
             );
             r.in_use_by.extend(
@@ -577,6 +659,11 @@ fn images(e: &Engine, owners: &Owners, users: &Users) -> Vec<ReclaimResource> {
             r.shared_bytes = shared;
             r.unique_bytes = bytes(i.size).map(|s| s.saturating_sub(shared.unwrap_or(0)));
             r.protected_reason = orca_label(&i.labels).map(|k| format!("orca label {k}"));
+            if let Some((owner, owner_name, why)) = unknown_owner(e, owners, i) {
+                r.owner = owner;
+                r.owner_name = owner_name;
+                r.protected_reason = why;
+            }
             r.labels = sorted(i.labels.clone());
             r
         })
@@ -665,8 +752,8 @@ fn build_cache(e: &Engine) -> Vec<ReclaimResource> {
 
 #[must_use]
 pub fn inventory_of(e: Engine, owners: Owners) -> HostInventory {
-    let users = users(&e.containers);
-    let mut resources = containers(&e, &owners);
+    let users = users(&e);
+    let mut resources = containers(&e, &owners, &users);
     resources.extend(images(&e, &owners, &users));
     resources.extend(volumes(&e, &owners, &users));
     resources.extend(networks(&e, &owners, &users));
@@ -934,15 +1021,6 @@ pub fn cache_message(after: CacheSize, keep: u64) -> Option<String> {
     })
 }
 
-async fn cache_records(docker: &Docker) -> Result<Vec<BuildCache>> {
-    let df = call(
-        "build cache usage",
-        docker.df(Some(DataUsageOptionsBuilder::new().verbose(true).build())),
-    )
-    .await?;
-    Ok(Engine::from_df(df).build_cache)
-}
-
 #[must_use]
 pub fn shares(sizes: &[u64], keep: u64) -> Vec<u64> {
     let mut order: Vec<usize> = (0..sizes.len()).collect();
@@ -962,6 +1040,7 @@ struct Builder {
     id: String,
     name: String,
     bytes: Option<u64>,
+    running: bool,
 }
 
 async fn run_in(docker: &Docker, id: &str, cmd: &[String]) -> Result<String> {
@@ -996,15 +1075,23 @@ async fn builder_bytes(docker: &Docker, id: &str) -> Option<u64> {
     du_bytes(&run_in(docker, id, &cmd).await.ok()?)
 }
 
-async fn builders(docker: &Docker) -> Result<Vec<Builder>> {
-    let filters = HashMap::from([
-        ("name".to_owned(), vec![BUILDER_PREFIX.to_owned()]),
-        ("status".to_owned(), vec!["running".to_owned()]),
-    ]);
+fn state_volume_bytes(volumes: &[Volume], builder: &str) -> Option<u64> {
+    let name = format!("{builder}_state");
+    volumes
+        .iter()
+        .find(|v| v.name == name)?
+        .usage_data
+        .as_ref()
+        .and_then(|u| bytes(u.size))
+}
+
+async fn builders(docker: &Docker, volumes: &[Volume]) -> Result<Vec<Builder>> {
+    let filters = HashMap::from([("name".to_owned(), vec![BUILDER_PREFIX.to_owned()])]);
     let listed = call(
         "list builders",
         docker.list_containers(Some(
             ListContainersOptionsBuilder::new()
+                .all(true)
                 .filters(&filters)
                 .build(),
         )),
@@ -1013,18 +1100,28 @@ async fn builders(docker: &Docker) -> Result<Vec<Builder>> {
     let mut out = Vec::new();
     for c in listed {
         let name = container_name(&c);
+        let running = container_state(&c) == ResourceState::Running;
         let Some(id) = c.id.filter(|_| name.starts_with(BUILDER_PREFIX)) else {
             continue;
         };
-        let bytes = builder_bytes(docker, &id).await;
-        out.push(Builder { id, name, bytes });
+        let bytes = if running {
+            builder_bytes(docker, &id).await
+        } else {
+            state_volume_bytes(volumes, &name)
+        };
+        out.push(Builder {
+            id,
+            name,
+            bytes,
+            running,
+        });
     }
     Ok(out)
 }
 
 #[must_use]
 pub fn buildctl_prune(keep: u64) -> Vec<String> {
-    let mb = (keep / BUILDCTL_MB).to_string();
+    let mb = keep.div_ceil(BUILDCTL_MB).to_string();
     ["buildctl", "prune", "--all", "--keep-storage", mb.as_str()]
         .map(str::to_owned)
         .to_vec()
@@ -1060,6 +1157,25 @@ struct Tally {
     notes: Vec<String>,
 }
 
+impl Tally {
+    fn stopped(&mut self, b: &Builder) {
+        match b.bytes {
+            Some(n) => {
+                self.before += n;
+                self.after += n;
+                self.notes.push(format!(
+                    "builder {} is stopped; its {n}-byte cache was not pruned",
+                    b.name
+                ));
+            }
+            None => self.notes.push(format!(
+                "builder {} is stopped and could not be measured",
+                b.name
+            )),
+        }
+    }
+}
+
 async fn prune_builder(docker: &Docker, b: &Builder, cap: u64, tally: &mut Tally) {
     if let Some(n) = b.bytes.filter(|&n| n <= cap) {
         tally.before += n;
@@ -1081,8 +1197,12 @@ async fn prune_builder(docker: &Docker, b: &Builder, cap: u64, tally: &mut Tally
 }
 
 async fn prune_cache(docker: &Docker, keep: u64) -> Result<BuildCachePruneResult> {
-    let engine_before = cache_size(&cache_records(docker).await?);
-    let builders = builders(docker).await?;
+    let before = Engine::df(docker).await?;
+    let engine_before = cache_size(&before.build_cache);
+    let (builders, stopped): (Vec<Builder>, Vec<Builder>) = builders(docker, &before.volumes)
+        .await?
+        .into_iter()
+        .partition(|b| b.running);
     let mut sizes = vec![engine_before.total];
     sizes.extend(builders.iter().map(|b| b.bytes.unwrap_or(u64::MAX)));
     let caps = shares(&sizes, keep);
@@ -1093,10 +1213,14 @@ async fn prune_cache(docker: &Docker, keep: u64) -> Result<BuildCachePruneResult
         before: engine_before.total,
         ..Tally::default()
     };
+    let min_keep = u64::from(keep > 0);
     for (b, &cap) in builders.iter().zip(&caps[1..]) {
-        prune_builder(docker, b, cap, &mut tally).await;
+        prune_builder(docker, b, cap.max(min_keep), &mut tally).await;
     }
-    let engine_after = cache_size(&cache_records(docker).await?);
+    for b in &stopped {
+        tally.stopped(b);
+    }
+    let engine_after = cache_size(&Engine::df(docker).await?.build_cache);
     tally.after += engine_after.total;
     tally.notes.extend(cache_message(
         CacheSize {
@@ -1143,13 +1267,7 @@ impl HostReclaimProvider for DockerReclaim {
     fn remove(&self, request: RemoveRequest) -> BoxFuture<'_, Result<Vec<RemovalResult>>> {
         Box::pin(async move {
             let docker = self.docker()?;
-            let engine = Engine::from_df(
-                call(
-                    "engine disk usage",
-                    docker.df(Some(DataUsageOptionsBuilder::new().verbose(true).build())),
-                )
-                .await?,
-            );
+            let engine = Engine::df(&docker).await?;
             let mut out = Vec::with_capacity(request.resources.len());
             for r in &request.resources {
                 out.push(remove_one(&docker, &engine, r).await);
@@ -1305,8 +1423,106 @@ mod tests {
             buildctl_prune(10_000_000_000)[2..],
             ["--all", "--keep-storage", "10000"]
         );
+        assert_eq!(buildctl_prune(1)[4], "1");
+        assert_eq!(buildctl_prune(1_500_000)[4], "2");
+        assert_eq!(buildctl_prune(0)[4], "0");
         assert_eq!(du_bytes("2048\t/var/lib/buildkit\n"), Some(2_097_152));
         assert_eq!(du_bytes("du: no such file"), None);
+    }
+
+    #[test]
+    fn an_unreadable_record_fails_the_whole_read() {
+        let df: SystemDataUsageResponse = plugin_toolkit::serde_json::from_str(
+            r#"{"ContainerUsage":{"Items":[{"Id":"ok"},{"Id":5}]}}"#,
+        )
+        .unwrap();
+        assert!(Engine::from_df(df).is_err());
+    }
+
+    #[test]
+    fn images_of_an_unreadable_project_are_protected() {
+        let mut stopped = container("old", ContainerSummaryStateEnum::EXITED, Some("lost"));
+        stopped.image_id = Some("sha256:ran".to_owned());
+        let engine = Engine {
+            containers: vec![stopped],
+            images: vec![
+                image("sha256:ran", &[UNTAGGED], 10, 0),
+                image("sha256:named", &["cfg:1"], 10, 0),
+                image("sha256:free", &["free:1"], 10, 0),
+            ],
+            ..Engine::default()
+        };
+        let mut owners = Owners::default();
+        owners.unread(
+            "lost",
+            Unread {
+                why: "unset variables X".to_owned(),
+                raw: Some(r#"{"services":{"a":{"image":"cfg:1"}}}"#.to_owned()),
+            },
+        );
+        let inv = inventory_of(engine, owners);
+        for id in ["sha256:ran", "sha256:named"] {
+            let r = find(&inv, id);
+            assert_eq!(r.owner, OwnerKind::Unknown, "{id}");
+            assert!(
+                r.protected_reason
+                    .as_deref()
+                    .is_some_and(|w| w.contains("lost"))
+            );
+        }
+        assert!(find(&inv, "sha256:free").protected_reason.is_none());
+    }
+
+    #[test]
+    fn containers_used_by_other_containers_are_in_use() {
+        let host = HostConfig {
+            network_mode: Some("container:db".to_owned()),
+            volumes_from: Some(vec!["data:ro".to_owned()]),
+            ..HostConfig::default()
+        };
+        assert_eq!(dependencies(Some(&host)), ["db", "data"]);
+        let engine = Engine {
+            containers: vec![
+                container("db", ContainerSummaryStateEnum::EXITED, None),
+                container("data0123", ContainerSummaryStateEnum::CREATED, None),
+                container("lone", ContainerSummaryStateEnum::EXITED, None),
+            ],
+            links: vec![
+                ("app".to_owned(), "db".to_owned()),
+                ("app".to_owned(), "data".to_owned()),
+            ],
+            ..Engine::default()
+        };
+        let inv = inventory_of(engine, Owners::default());
+        assert_eq!(find(&inv, "db").in_use_by, ["app"]);
+        assert_eq!(find(&inv, "data0123").in_use_by, ["app"]);
+        assert!(find(&inv, "lone").in_use_by.is_empty());
+    }
+
+    #[test]
+    fn stopped_builders_are_measured_and_reported() {
+        let df = r#"{"BuildCacheUsage":{"Items":[]},"VolumeUsage":{"Items":[{"Name":"buildx_buildkit_b0_state","Driver":"local","Mountpoint":"/m","Labels":{},"Scope":"local","Options":{},"UsageData":{"Size":500,"RefCount":0}}]}}"#;
+        let e = FakeEngine::routed(vec![
+            Route::new("GET", "/system/df", 200, df),
+            Route::new(
+                "GET",
+                "/containers/json",
+                200,
+                r#"[{"Id":"b0id","Names":["/buildx_buildkit_b0"],"State":"exited"}]"#,
+            ),
+        ]);
+        let r = plugin_toolkit::reactor::block_on(
+            DockerReclaim::with_client(e.client())
+                .prune_build_cache(BuildCachePruneRequest { keep_bytes: 1_000 }),
+        )
+        .unwrap();
+        assert_eq!((r.before_bytes, r.after_bytes), (500, 500));
+        assert!(
+            r.message
+                .is_some_and(|m| m.contains("buildx_buildkit_b0 is stopped"))
+        );
+        assert!(e.targets("POST").is_empty());
+        assert!(e.targets("GET").iter().any(|q| q.contains("all=true")));
     }
 
     #[test]
