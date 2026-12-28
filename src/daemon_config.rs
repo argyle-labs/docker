@@ -1164,14 +1164,14 @@ mod tests {
         assert!(!r.ok);
         assert!(r.error.unwrap().contains("unknown privileged op"));
         let r = block_on(
-            ops.dispatch(r#"{"op":"daemon_config_update","payload":{"registry_mirrors":"x"}}"#),
+            ops.dispatch(r#"{"op":"daemon_config_update","payload":{"registryMirrors":"x"}}"#),
         );
         assert!(!r.ok);
         assert!(r.error.unwrap().contains("invalid payload"));
         if !is_root() {
             for req in [
                 json!({"plugin": PLUGIN, "op": READ_OP}),
-                json!({"plugin": PLUGIN, "op": UPDATE_OP, "payload": {"registry_mirrors": ["https://m"]}}),
+                json!({"plugin": PLUGIN, "op": UPDATE_OP, "payload": {"registryMirrors": ["https://m"]}}),
             ] {
                 let r = block_on(ops.dispatch(&req.to_string()));
                 assert!(

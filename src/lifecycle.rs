@@ -589,11 +589,11 @@ mod tests {
         );
         assert_eq!(
             properties::<DockerBackupArgs>(),
-            ["destination", "dryRun", "state_path"]
+            ["destination", "dryRun", "statePath"]
         );
         assert_eq!(
             properties::<DockerRestoreArgs>(),
-            ["archive", "dryRun", "state_path"]
+            ["archive", "dryRun", "statePath"]
         );
     }
 
