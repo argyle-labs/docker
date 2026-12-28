@@ -39,7 +39,7 @@ pub enum Readiness {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct ContainerReadiness {
     pub service: String,
     pub container: String,
@@ -50,7 +50,7 @@ pub struct ContainerReadiness {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct StackHealth {
     pub stack: String,
     #[orca(description = "Every container is `ready` or `done` (and there is at least one).")]

@@ -65,7 +65,7 @@ pub struct DockerContainerInspectArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct EnvVar {
     pub name: String,
     pub value: String,
@@ -74,7 +74,7 @@ pub struct EnvVar {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct PortMapping {
     pub container_port: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,7 +85,7 @@ pub struct PortMapping {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct MountInfo {
     #[serde(rename = "type")]
     pub kind: String,
@@ -98,7 +98,7 @@ pub struct MountInfo {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct SensitiveBind {
     pub source: String,
     pub class: String,
@@ -108,7 +108,7 @@ pub struct SensitiveBind {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct RestartInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,7 +117,7 @@ pub struct RestartInfo {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct DeviceRequestInfo {
     pub driver: String,
     pub count: i64,
@@ -128,7 +128,7 @@ pub struct DeviceRequestInfo {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct DeviceInfo {
     pub path_on_host: String,
     pub path_in_container: String,
@@ -137,7 +137,7 @@ pub struct DeviceInfo {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct HealthcheckInfo {
     pub test: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,7 +152,7 @@ pub struct HealthcheckInfo {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct UlimitInfo {
     pub name: String,
     pub soft: i64,
@@ -161,7 +161,7 @@ pub struct UlimitInfo {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct ContainerInspectOutput {
     pub id: String,
     pub name: String,
@@ -222,7 +222,7 @@ pub struct ContainerInspectOutput {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct ContainerComposeOutput {
     pub service: String,
     pub yaml: String,

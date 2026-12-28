@@ -26,7 +26,7 @@ const EXEC_PROBES: &[&[&str]] = &[&["sh", "-c", ":"], &["true"]];
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct ContainerContract {
     pub container: String,
     #[orca(description = "Compose project or `orca.stack`, when present.")]
@@ -98,7 +98,7 @@ pub fn judge(c: &ContainerInspectResponse) -> ContainerContract {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct ManageabilityAudit {
     #[orca(description = "Containers with at least one gap.")]
     pub failing: Vec<ContainerContract>,

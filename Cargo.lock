@@ -143,6 +143,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "byteorder"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
+
+[[package]]
 name = "bytes"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -337,6 +343,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
+name = "enum-as-inner"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1e6a265c649f3f5979b601d26f1d05ada116434c87741c9493cb56218f76cbc"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -349,7 +367,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -984,26 +1002,30 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "orca-acquisition"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "orca-contract",
+ "orca-derive",
  "orca-utils",
  "schemars",
- "serde",
  "thiserror",
 ]
 
 [[package]]
+name = "orca-build-env"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
+
+[[package]]
 name = "orca-container-runtime"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "orca-contract",
  "orca-derive",
  "orca-utils",
  "rustix",
- "schemars",
  "serde",
  "serde_json",
  "thiserror",
@@ -1011,8 +1033,8 @@ dependencies = [
 
 [[package]]
 name = "orca-contract"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1029,13 +1051,13 @@ dependencies = [
 
 [[package]]
 name = "orca-deploy-target"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "async-trait",
+ "orca-derive",
  "orca-plugin-abi",
  "orca-utils",
- "schemars",
  "serde",
  "serde_json",
  "thiserror",
@@ -1043,8 +1065,8 @@ dependencies = [
 
 [[package]]
 name = "orca-derive"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "orca-derive-support",
  "proc-macro2",
@@ -1054,8 +1076,8 @@ dependencies = [
 
 [[package]]
 name = "orca-derive-resource"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "orca-derive-support",
  "proc-macro2",
@@ -1065,8 +1087,8 @@ dependencies = [
 
 [[package]]
 name = "orca-derive-support"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1076,8 +1098,8 @@ dependencies = [
 
 [[package]]
 name = "orca-derive-tool"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "orca-derive-support",
  "orca-verb-shape",
@@ -1088,16 +1110,16 @@ dependencies = [
 
 [[package]]
 name = "orca-env"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "orca-utils",
 ]
 
 [[package]]
 name = "orca-macro-runtime"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1117,13 +1139,12 @@ dependencies = [
 
 [[package]]
 name = "orca-media"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "num-traits",
  "orca-derive",
  "orca-utils",
- "schemars",
  "serde",
  "serde_json",
  "thiserror",
@@ -1132,18 +1153,20 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-abi"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
+ "orca-derive",
  "schemars",
  "serde",
 ]
 
 [[package]]
 name = "orca-plugin-proto"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
+ "orca-derive",
  "orca-plugin-abi",
  "serde",
  "serde_json",
@@ -1152,8 +1175,8 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-toolkit"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1162,6 +1185,7 @@ dependencies = [
  "futures-util",
  "inventory",
  "orca-acquisition",
+ "orca-build-env",
  "orca-container-runtime",
  "orca-contract",
  "orca-deploy-target",
@@ -1190,25 +1214,24 @@ dependencies = [
 
 [[package]]
 name = "orca-scrub"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
+ "orca-derive",
  "orca-utils",
  "regex-lite",
- "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "orca-service"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "orca-contract",
  "orca-deploy-target",
  "orca-derive",
  "orca-utils",
- "schemars",
  "serde",
  "serde_json",
  "thiserror",
@@ -1216,27 +1239,29 @@ dependencies = [
 
 [[package]]
 name = "orca-storage"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "orca-derive",
  "orca-utils",
- "schemars",
+ "rustix",
  "serde",
  "serde_json",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
 name = "orca-tool-registry"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "anyhow",
  "clap",
  "futures",
  "inventory",
  "orca-contract",
+ "orca-derive",
  "orca-plugin-abi",
  "orca-scrub",
  "orca-utils",
@@ -1250,19 +1275,21 @@ dependencies = [
 
 [[package]]
 name = "orca-utils"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
  "libc",
  "nix",
+ "orca-derive",
  "rustix",
  "schemars",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "subtle",
+ "sysctl",
  "sysinfo",
  "tempfile",
  "time",
@@ -1275,16 +1302,17 @@ dependencies = [
 
 [[package]]
 name = "orca-verb-shape"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 
 [[package]]
 name = "orca-wire"
-version = "0.2.1-rc.21"
-source = "git+https://github.com/argyle-labs/orca?branch=main#c9acf48a5ede9da2e936db1c97de758b2355e17b"
+version = "0.0.0"
+source = "git+https://github.com/argyle-labs/orca?branch=main#a9a583d1d9ee1077da033a2e98df92a7e30ca31d"
 dependencies = [
  "anyhow",
  "clap",
+ "orca-derive",
  "orca-utils",
  "schemars",
  "serde",
@@ -1409,7 +1437,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1469,6 +1497,15 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "same-file"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
+dependencies = [
+ "winapi-util",
+]
 
 [[package]]
 name = "schannel"
@@ -1748,6 +1785,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysctl"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cca424247104946a59dacd27eaad296223b7feec3d168a6dd04585183091eb0b"
+dependencies = [
+ "bitflags",
+ "byteorder",
+ "enum-as-inner",
+ "libc",
+ "thiserror",
+ "walkdir",
+]
+
+[[package]]
 name = "sysinfo"
 version = "0.39.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1781,7 +1832,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2103,6 +2154,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "walkdir"
+version = "2.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
+dependencies = [
+ "same-file",
+ "winapi-util",
+]
+
+[[package]]
 name = "want"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2176,6 +2237,15 @@ name = "winapi-i686-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
+
+[[package]]
+name = "winapi-util"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+dependencies = [
+ "windows-sys 0.52.0",
+]
 
 [[package]]
 name = "winapi-x86_64-pc-windows-gnu"

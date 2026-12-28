@@ -9,7 +9,7 @@ use plugin_toolkit::prelude::*;
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub struct EngineResources {
     #[orca(description = "Sorted.")]
     pub volumes: Vec<String>,

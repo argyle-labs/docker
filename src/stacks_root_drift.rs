@@ -15,7 +15,7 @@ const ENGINE_BUDGET: Duration = Duration::from_secs(3);
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct StacksRootDrift {
     pub configured: Vec<String>,
     #[orca(description = "Parent dirs of every live project working dir.")]

@@ -22,7 +22,7 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct CgroupAssessment {
     pub in_lxc: bool,
     pub cgroup_v2: bool,
@@ -112,7 +112,6 @@ pub struct DockerHostProbeArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerHostProbeOutput {
     pub healthy: bool,
     pub cgroup: CgroupAssessment,
@@ -310,7 +309,6 @@ pub struct DockerHostPrepareArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerHostPrepareOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,

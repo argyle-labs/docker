@@ -76,7 +76,7 @@ pub enum FindingKind {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct PullFinding {
     pub image: String,
     pub pinned: String,
@@ -86,7 +86,7 @@ pub struct PullFinding {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(PartialEq, Eq, Default)]
 pub struct StackPullOutput {
     pub executed: bool,
     #[orca(description = "`image=pinned` pairs pulled and tagged (execute), or that would be.")]
@@ -99,7 +99,7 @@ pub struct StackPullOutput {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct PlannedPin {
     pub image: String,
     pub pinned: String,

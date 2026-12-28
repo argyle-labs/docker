@@ -1413,7 +1413,7 @@ pub fn check(
             });
             match v.grant() {
                 Some(_) if upstream => format!(
-                    "{who}: {} (image changed upstream; re-approve with {ALLOW_TOOL} approve_current)",
+                    "{who}: {} (image changed upstream; re-approve with {ALLOW_TOOL} approveCurrent)",
                     v.detail
                 ),
                 Some(g) => format!("{who}: {} (grant '{g}')", v.detail),
@@ -1970,7 +1970,7 @@ pub enum AllowMode {
 #[orca_struct(args)]
 pub struct DockerStackAllowArgs {
     #[orca(
-        description = "Stack name. An unregistered one is adopted: registered at `dir` with its grants in one write, which needs `approve_current`."
+        description = "Stack name. An unregistered one is adopted: registered at `dir` with its grants in one write, which needs `approveCurrent`."
     )]
     #[arg(long)]
     pub name: String,
@@ -1987,7 +1987,7 @@ pub struct DockerStackAllowArgs {
     #[serde(default)]
     pub file: Option<String>,
     #[orca(
-        description = "Grants to add, remove or replace with (see `mode`), each `<service>|<image>|<definition>|<image digest>|<grant>`, the definition digest as the policy refusal or an `approve_current` dry run shows it. A grant is `privileged`, `pid:host`, `pid:shared`, `ipc:host`, `ipc:shared`, `network_mode:host`, `network_mode:shared`, `userns_mode:host`, `cgroup:host`, `security_opt`, `devices`, `volumes_from`, `cap_add:<CAP>`, `external_volume:<name>`, `network:<name>`, `network_driver:macvlan|ipvlan` or `bind:<absolute host path>`. Repeatable. Required unless `approve_current`; to read a stack's grants use `docker.stack_grants`."
+        description = "Grants to add, remove or replace with (see `mode`), each `<service>|<image>|<definition>|<image digest>|<grant>`, the definition digest as the policy refusal or an `approveCurrent` dry run shows it. A grant is `privileged`, `pid:host`, `pid:shared`, `ipc:host`, `ipc:shared`, `network_mode:host`, `network_mode:shared`, `userns_mode:host`, `cgroup:host`, `security_opt`, `devices`, `volumes_from`, `cap_add:<CAP>`, `external_volume:<name>`, `network:<name>`, `network_driver:macvlan|ipvlan` or `bind:<absolute host path>`. Repeatable. Required unless `approveCurrent`; to read a stack's grants use `docker.stack_grants`."
     )]
     #[arg(long = "allow")]
     #[serde(default)]
@@ -2024,7 +2024,6 @@ pub struct DockerStackAllowArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerStackAllowOutput {
     #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
@@ -2089,7 +2088,7 @@ async fn stack_allow_from(
 ) -> Result<DockerStackAllowOutput> {
     if args.allow.is_none() && !args.approve_current {
         bail!(
-            "{ALLOW_TOOL}: needs `allow` or `approve_current`; to read a stack's grants use docker.stack_grants"
+            "{ALLOW_TOOL}: needs `allow` or `approveCurrent`; to read a stack's grants use docker.stack_grants"
         );
     }
     let mode = args.mode.unwrap_or_default();
@@ -2100,7 +2099,7 @@ async fn stack_allow_from(
         .map(|g| g.parse::<Grant>())
         .collect::<Result<Vec<_>>>()?;
     if mode == AllowMode::Replace && given.is_empty() && !args.revoke_all {
-        bail!("{ALLOW_TOOL}: replacing the grants with an empty `allow` needs `revoke_all`");
+        bail!("{ALLOW_TOOL}: replacing the grants with an empty `allow` needs `revokeAll`");
     }
     let (mut row, adopted) = match stacks::get(&args.name)? {
         Some(row) => {
@@ -2134,7 +2133,7 @@ async fn stack_allow_from(
     after.dedup();
     if after.is_empty() && !row.allow.is_empty() && !args.revoke_all {
         bail!(
-            "{ALLOW_TOOL}: this would remove every grant of stack '{}'; pass `revoke_all` to confirm",
+            "{ALLOW_TOOL}: this would remove every grant of stack '{}'; pass `revokeAll` to confirm",
             args.name
         );
     }
@@ -2258,7 +2257,6 @@ pub struct DockerStackAdoptArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct AdoptRefusal {
     pub name: String,
     pub reason: String,
@@ -2266,7 +2264,6 @@ pub struct AdoptRefusal {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerStackAdoptOutput {
     pub dry_run: bool,
     pub adopted: Vec<DockerStackAllowOutput>,
@@ -2279,7 +2276,7 @@ pub struct DockerStackAdoptOutput {
 
 #[orca_tool(
     id = "01a263f2-a81f-7b38-99aa-ff6bec5d0b7b",
-    description = "[MUTATES STATE] Adopt every compose project discovered on this host as a registered stack, each through `docker.stack_allow` with `approve_current`, so the stack verbs can change it. A project that fails discovery or the policy checks is listed under `refused` with the reason. Never starts or changes containers or files; normalizing stays the stack `normalize` action. Applies unless `dryRun` is set.",
+    description = "[MUTATES STATE] Adopt every compose project discovered on this host as a registered stack, each through `docker.stack_allow` with `approveCurrent`, so the stack verbs can change it. A project that fails discovery or the policy checks is listed under `refused` with the reason. Never starts or changes containers or files; normalizing stays the stack `normalize` action. Applies unless `dryRun` is set.",
     domain = "docker",
     verb = "stack_adopt",
     role = "admin",
@@ -2347,7 +2344,6 @@ pub struct DockerStackGrantsArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerStackGrantsOutput {
     pub name: String,
     pub grants: Vec<String>,
@@ -2414,7 +2410,7 @@ fn refuse_move(row: &StackRow, args: &DockerStackAllowArgs) -> Result<()> {
 fn adoptable(args: &DockerStackAllowArgs) -> Result<StackRow> {
     if !args.approve_current {
         bail!(
-            "{ALLOW_TOOL}: stack '{}' is not registered; adopting it needs `approve_current`",
+            "{ALLOW_TOOL}: stack '{}' is not registered; adopting it needs `approveCurrent`",
             args.name
         );
     }
@@ -2488,7 +2484,6 @@ pub struct DockerStackAdoptContainerArgs {
 
 #[orca_struct]
 #[serde(rename_all = "camelCase")]
-#[derive(Debug)]
 pub struct DockerStackAdoptContainerOutput {
     #[orca(description = "true: nothing was changed; everything below is the plan.")]
     pub dry_run: bool,
@@ -2587,7 +2582,7 @@ async fn write_and_register(
 
 #[orca_tool(
     id = "01a263f2-a81f-7fd5-b41f-313dba80c2f1",
-    description = "[MUTATES STATE] Bring an unmanaged container (started by `docker run` or outside compose) under orca management: write `composeYaml` to a new stack dir, register it as `docker.stack_allow` does for an unregistered adopt with `approve_current`, then stop and remove `container` and run `docker compose up -d` in its place. Verifies the replacement container is running on `container`'s original image. Applies unless `dryRun` is set, which leaves `container`, the filesystem and the registry untouched and does not show the grants the stack would need, since those are computed from the compose file once it exists on disk.",
+    description = "[MUTATES STATE] Bring an unmanaged container (started by `docker run` or outside compose) under orca management: write `composeYaml` to a new stack dir, register it as `docker.stack_allow` does for an unregistered adopt with `approveCurrent`, then stop and remove `container` and run `docker compose up -d` in its place. Verifies the replacement container is running on `container`'s original image. Applies unless `dryRun` is set, which leaves `container`, the filesystem and the registry untouched and does not show the grants the stack would need, since those are computed from the compose file once it exists on disk.",
     domain = "docker",
     verb = "stack_adopt_container",
     role = "admin",
@@ -3653,7 +3648,7 @@ mod tests {
                     .unwrap_err();
             assert!(
                 err.to_string().contains("image changed upstream")
-                    && err.to_string().contains("approve_current"),
+                    && err.to_string().contains("approveCurrent"),
                 "{err}"
             );
             let built = engine(&[]);
@@ -4376,7 +4371,7 @@ mod tests {
             let err = plugin_toolkit::reactor::block_on(stack_allow(args, &docker))
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("needs `approve_current`"), "{err}");
+            assert!(err.contains("needs `approveCurrent`"), "{err}");
             assert!(stacks::list().unwrap().is_empty());
         });
     }
@@ -4441,7 +4436,7 @@ mod tests {
                 let err = change(&docker, Some(&[]), Some(AllowMode::Replace), false, execute)
                     .unwrap_err()
                     .to_string();
-                assert!(err.contains("revoke_all"), "{err}");
+                assert!(err.contains("revokeAll"), "{err}");
                 let err = change(
                     &docker,
                     Some(&["privileged", "devices"]),
@@ -4451,7 +4446,7 @@ mod tests {
                 )
                 .unwrap_err()
                 .to_string();
-                assert!(err.contains("revoke_all"), "{err}");
+                assert!(err.contains("revokeAll"), "{err}");
             }
             assert_eq!(granted(), both);
             let read = stack_grants(DockerStackGrantsArgs { name: "web".into() }).unwrap();
