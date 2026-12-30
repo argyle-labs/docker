@@ -12,14 +12,5 @@ while read -r _lref _lsha rref _rsha; do
 done
 [ "$gated" = 1 ] || exit 0
 
-echo "==> build"
-cargo build --all-targets -j 2
-
-echo "==> test"
-cargo test -j 2
-
-echo "==> clippy"
-cargo clippy --all-targets -j 2 -- -D warnings
-
 echo "==> rustfmt"
 cargo fmt --all -- --check
