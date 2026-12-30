@@ -10,7 +10,7 @@
 //! declared labels differ. So a volume is labeled only when it does not exist
 //! yet, and one that already carries orca's labels is declared with exactly
 //! those. Existing unlabeled volumes are reported by coverage and
-//! `docker.label_audit`, never relabeled.
+//! `label_audit`, never relabeled.
 //!
 //! Networks follow the same rule. Compose recreates a network whose declared
 //! labels changed: it stops the stack's containers, then fails with "network

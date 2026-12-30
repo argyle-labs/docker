@@ -1,18 +1,18 @@
-//! Docker runtime registry: `docker.{list, detail, create, update, delete}` —
+//! Docker runtime registry: `docker_{list, detail, create, update, delete}` —
 //! the registered docker **runtimes** (colima socket, TCP remote, or web
 //! orchestrator URL). `#[endpoint_resource]` emits the row struct
 //! (`EndpointRow`, aliased `DockerRuntime`) and db helpers
 //! (`endpoint_db::{list,get,require,insert,update,upsert,remove}`); all five
-//! tools are hand-written here. The shared `endpoints` table keeps only the
+//! functions are hand-written here. The shared `endpoints` table keeps only the
 //! name, routes and enabled flag, so `socket_path`, `host`, `url` and
 //! `stacks_root` live in the docker-owned `runtime_settings` table. Writes are
 //! admin-only with a dry run. Every op is routed through core's single
 //! connection via the thin `db_op` capability (no second SQLite connection,
-//! no `db` crate linkage).
+//! no `db` crate linkage). None of these is registered as a tool.
 //!
 //! Containers, compose stacks, engine status, and per-service stats are NOT
 //! tools here — they surface as units through [`crate::unit_provider`] (the
-//! generic five-verb + `action` surface) and as lifecycle tools in
+//! generic five-verb + `action` surface) and as lifecycle functions in
 //! [`crate::lifecycle`]. This module owns only the runtime registry.
 
 use std::path::PathBuf;
@@ -407,13 +407,7 @@ pub struct DockerListOutput {
     pub stacks_root_drift: Option<crate::stacks_root_drift::StacksRootDrift>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a823-7f9f-b2e7-19e2471e9c23",
-    domain = "docker",
-    verb = "list",
-    description = "List registered docker runtimes."
-)]
-async fn docker_list(args: DockerListArgs, _ctx: &ToolCtx) -> Result<DockerListOutput> {
+pub async fn docker_list(args: DockerListArgs, _ctx: &ToolCtx) -> Result<DockerListOutput> {
     let params = plugin_toolkit::contract::paging::PageParams {
         limit: args.limit,
         cursor: args.cursor,
@@ -443,13 +437,7 @@ pub struct DockerDetailOutput {
     pub stacks_root_drift: Option<crate::stacks_root_drift::StacksRootDrift>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a823-73ef-be63-33324cb88e15",
-    domain = "docker",
-    verb = "detail",
-    description = "Detail for a single docker runtime."
-)]
-async fn docker_detail(args: DockerDetailArgs, _ctx: &ToolCtx) -> Result<DockerDetailOutput> {
+pub async fn docker_detail(args: DockerDetailArgs, _ctx: &ToolCtx) -> Result<DockerDetailOutput> {
     let endpoint = runtime(&args.name)?
         .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("docker", &args.name))?;
     let root = endpoint
@@ -529,18 +517,7 @@ pub struct DockerCreateOutput {
     pub how_to_execute: Option<String>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a823-7ad3-9371-00d72ca74f02",
-    description = "[MUTATES STATE] Register a new docker runtime. Errors if `name` is already taken. With `dry_run`, returns what would be registered and changes nothing.",
-    domain = "docker",
-    verb = "create",
-    role = "admin",
-    dry_run_aware = true
-)]
-pub(crate) async fn docker_create(
-    args: DockerCreateArgs,
-    ctx: &ToolCtx,
-) -> Result<DockerCreateOutput> {
+pub async fn docker_create(args: DockerCreateArgs, ctx: &ToolCtx) -> Result<DockerCreateOutput> {
     let args = DockerCreateArgs {
         dry_run: args.dry_run || ctx.dry_run(),
         ..args
@@ -657,18 +634,7 @@ pub struct DockerUpdateOutput {
     pub how_to_execute: Option<String>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a823-7677-b061-2c237d533e02",
-    description = "[MUTATES STATE] Modify an existing docker runtime. PATCH semantics — must already exist. With `dry_run`, returns the patched runtime and changes nothing.",
-    domain = "docker",
-    verb = "update",
-    role = "admin",
-    dry_run_aware = true
-)]
-pub(crate) async fn docker_update(
-    args: DockerUpdateArgs,
-    ctx: &ToolCtx,
-) -> Result<DockerUpdateOutput> {
+pub async fn docker_update(args: DockerUpdateArgs, ctx: &ToolCtx) -> Result<DockerUpdateOutput> {
     let args = DockerUpdateArgs {
         dry_run: args.dry_run || ctx.dry_run(),
         ..args
@@ -765,15 +731,7 @@ pub struct DockerDeleteOutput {
     pub how_to_execute: Option<String>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a823-7f93-8659-fc9af1f3e5b0",
-    description = "[MUTATES STATE] Remove a registered docker runtime. Idempotent. With `dry_run`, reports whether it exists and changes nothing.",
-    domain = "docker",
-    verb = "delete",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_delete(args: DockerDeleteArgs, ctx: &ToolCtx) -> Result<DockerDeleteOutput> {
+pub async fn docker_delete(args: DockerDeleteArgs, ctx: &ToolCtx) -> Result<DockerDeleteOutput> {
     let args = DockerDeleteArgs {
         dry_run: args.dry_run || ctx.dry_run(),
         ..args
@@ -1017,7 +975,6 @@ mod registry_tests {
         });
     }
     use crate::test_support::{admin, assert_admin_refusal, non_admins, with_db};
-    use plugin_toolkit::contract::OrcaToolDef;
     use plugin_toolkit::reactor::block_on;
 
     fn base() -> PathBuf {
@@ -1065,16 +1022,6 @@ mod registry_tests {
             enabled: None,
             dry_run: !execute,
         }
-    }
-
-    #[test]
-    fn registry_writes_are_admin_only_and_own_their_execute_flag() {
-        fn admin_self_gated<T: OrcaToolDef>() {
-            assert_eq!(T::REQUIRED_ROLE, "admin", "{}", T::NAME);
-        }
-        admin_self_gated::<DockerCreate>();
-        admin_self_gated::<DockerUpdate>();
-        admin_self_gated::<DockerDelete>();
     }
 
     #[test]

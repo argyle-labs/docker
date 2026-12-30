@@ -1,4 +1,4 @@
-//! `docker.manageability_audit` — the container analogue of the VM guest-agent
+//! `manageability_audit` — the container analogue of the VM guest-agent
 //! rule: every container orca runs must declare a healthcheck, carry
 //! compose/orca provenance, and pin its timezone. Containers missing any of
 //! these look fine from outside while being unmanageable.
@@ -226,14 +226,7 @@ pub struct DockerManageabilityAuditArgs {
     pub exec_probe: bool,
 }
 
-#[orca_tool(
-    id = "01a263f2-a832-74c1-ac00-602ee48ae365",
-    description = "**Audit the container manageability contract**: every running container must declare a healthcheck (its own or its image's), carry compose or `orca.stack` provenance, and pin its timezone (`TZ` or an `/etc/localtime` bind). With `exec_probe`, also proves an exec path by running a no-op inside each, concurrently within a 25 s budget; containers not probed in time are listed in `unprobed`. Lists containers with gaps. Changes nothing; `execProbe` only starts a short-lived process in each container. Admin.",
-    domain = "docker",
-    verb = "manageability_audit",
-    role = "admin"
-)]
-async fn docker_manageability_audit(
+pub async fn docker_manageability_audit(
     args: DockerManageabilityAuditArgs,
     ctx: &ToolCtx,
 ) -> Result<ManageabilityAudit> {

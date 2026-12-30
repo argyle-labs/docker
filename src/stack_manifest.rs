@@ -1,4 +1,4 @@
-//! `docker.stack_manifest` — what moving a compose stack to another docker
+//! `stack_manifest` — what moving a compose stack to another docker
 //! host has to carry: every image pinned by the exact digest the source runs,
 //! since a `:latest` pull on the target would silently upgrade.
 #![allow(clippy::disallowed_types)]
@@ -187,14 +187,7 @@ pub struct DockerStackManifestArgs {
     pub stack: String,
 }
 
-#[orca_tool(
-    id = "01a263f2-a82d-7130-8a02-d5d146e80135",
-    description = "**What moving a stack to another host must carry**: each service's image pinned by the digest this host runs (`repo@sha256:…`), so the target never pulls a newer `:latest`. Images with no registry digest (built locally) are reported, not guessed. Read-only.",
-    domain = "docker",
-    verb = "stack_manifest",
-    role = "admin"
-)]
-async fn docker_stack_manifest(
+pub async fn docker_stack_manifest(
     args: DockerStackManifestArgs,
     ctx: &ToolCtx,
 ) -> Result<StackManifest> {

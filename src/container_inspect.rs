@@ -1473,29 +1473,14 @@ fn client() -> Result<Docker> {
         .map_err(|e| anyhow!("{e}"))
 }
 
-#[orca_tool(
-    id = "01a263f2-a834-706d-8fd4-d75d3ec9c63c",
-    description = "**Inspect a container** by name or id: image, image id and repo digests (`repoDigestsError` when the image lookup fails), command, entrypoint, env names, networks, ports, mounts, restart policy, devices, GPU requests, capabilities, privileged, read-only rootfs, PID/IPC/UTS modes, labels, user, working dir, healthcheck. Every caller gets env names only (each value is `***`, `redacted` marks a secret-looking one) and `***` for every host path (mount and sensitive bind sources, device host paths, working dir), compose project path label, DNS server, `extraHosts` and port host address; log option and label values have credentials scrubbed and IP literals and URL hosts masked. Bind mounts of runtime sockets and sensitive host paths are listed by class in `sensitiveBinds`, each with a `basis`: `resolved` when the symlink-resolved path decided the class (local unix-socket engine only), else `lexical`. The classification is advisory: symlinks resolve at inspect time, not container start, so a repointed link is missed. Callable by plugins through `tool.call`; the unfiltered form is `docker.container_inspect_raw`. Read-only.",
-    domain = "docker",
-    verb = "container_inspect",
-    role = "read",
-    tool_callable = true
-)]
-async fn docker_container_inspect(
+pub async fn docker_container_inspect(
     args: DockerContainerInspectArgs,
     _ctx: &ToolCtx,
 ) -> Result<ContainerInspectOutput> {
     inspect(&client()?, &args.container, View::Names).await
 }
 
-#[orca_tool(
-    id = "01a263f2-a834-7126-b85d-469eecb3ff40",
-    description = "**Inspect a container, unfiltered**: `docker.container_inspect` with real env values, command, entrypoint, healthcheck test, host paths (mount sources, device host paths, working dir), compose project path labels, DNS servers and `extraHosts` addresses. Still masked: secret-looking label values (listed in `redactedLabels`) and credentials in log option values. Admin only; not callable through `tool.call`. Read-only.",
-    domain = "docker",
-    verb = "container_inspect_raw",
-    role = "admin"
-)]
-async fn docker_container_inspect_raw(
+pub async fn docker_container_inspect_raw(
     args: DockerContainerInspectArgs,
     ctx: &ToolCtx,
 ) -> Result<ContainerInspectOutput> {
@@ -1503,14 +1488,7 @@ async fn docker_container_inspect_raw(
     inspect(&client()?, &args.container, View::Admin).await
 }
 
-#[orca_tool(
-    id = "01a263f2-a834-79ea-baee-3759c4beee30",
-    description = "**Render a container as a Compose service** by name or id. Secret-looking env values become `${NAME}` references; bind-mount sources become `${SECRET_SOURCE_…}` references unless an admin calls directly. Read-only.",
-    domain = "docker",
-    verb = "container_compose",
-    role = "read"
-)]
-async fn docker_container_compose(
+pub async fn docker_container_compose(
     args: DockerContainerInspectArgs,
     ctx: &ToolCtx,
 ) -> Result<ContainerComposeOutput> {
@@ -1961,18 +1939,6 @@ mod tests {
         for role in ["read", "superadmin", "root"] {
             crate::test_support::assert_admin_refusal(&gate(role).unwrap_err().to_string());
         }
-    }
-
-    #[test]
-    fn only_the_scrubbed_inspect_tool_is_callable_through_tool_call() {
-        use plugin_toolkit::contract::OrcaToolDef;
-        assert_eq!(DockerContainerInspect::NAME, "docker.container_inspect");
-        const { assert!(DockerContainerInspect::TOOL_CALLABLE) };
-        assert_eq!(
-            DockerContainerInspectRaw::NAME,
-            "docker.container_inspect_raw"
-        );
-        const { assert!(!DockerContainerInspectRaw::TOOL_CALLABLE) };
     }
 
     #[test]

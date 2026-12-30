@@ -1,4 +1,0 @@
-{
-  "_comment": "docker.list — the registered docker runtimes, paged.",
-  "limit": 50
-}

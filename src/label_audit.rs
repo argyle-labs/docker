@@ -1,4 +1,4 @@
-//! `docker.label_audit` — every container, volume and network on this host
+//! `label_audit` — every container, volume and network on this host
 //! without `orca.managed`, grouped by the owner it can be attributed to.
 #![allow(clippy::disallowed_types)]
 
@@ -185,14 +185,7 @@ pub async fn collect(docker: &Docker) -> Result<LabelAudit> {
 #[orca_struct(args)]
 pub struct DockerLabelAuditArgs {}
 
-#[orca_tool(
-    id = "01a263f2-a82f-7779-8b49-482153169adb",
-    description = "**Audit ownership labels**: every container, volume and network on this host without `orca.managed`, grouped by inferred owner (`orca.stack` or the compose project label, else the container that mounts or attaches it). Read-only; admin, since it inventories every resource on the host.",
-    domain = "docker",
-    verb = "label_audit",
-    role = "admin"
-)]
-async fn docker_label_audit(_args: DockerLabelAuditArgs, ctx: &ToolCtx) -> Result<LabelAudit> {
+pub async fn docker_label_audit(_args: DockerLabelAuditArgs, ctx: &ToolCtx) -> Result<LabelAudit> {
     crate::execute::require_admin("docker.label_audit", ctx)?;
     let docker = &crate::registration::adapter()
         .client()

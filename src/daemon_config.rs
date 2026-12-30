@@ -848,16 +848,7 @@ pub struct DaemonConfigDetail {
     pub conflicts: Vec<String>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a82a-70e7-8ef3-18573a091d74",
-    description = "**Read the Docker daemon config** (`/etc/docker/daemon.json`), parsed. On Unraid, also the `--registry-mirror`/`--insecure-registry` flags persisted in `/boot/config/docker.cfg`, folded into `effective`. Unsupported on macOS (colima owns the daemon config: `colima start --edit`).",
-    domain = "docker",
-    verb = "daemon_config",
-    local_only = true,
-    role = "admin",
-    reaches = ["privileged.apply"]
-)]
-async fn docker_daemon_config(
+pub async fn docker_daemon_config(
     _args: DockerDaemonConfigArgs,
     ctx: &ToolCtx,
 ) -> Result<DaemonConfigDetail> {
@@ -1013,17 +1004,7 @@ pub struct DaemonConfigUpdateOutput {
     pub how_to_execute: Option<String>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a82a-7ba7-88fc-a6f7f2719c2c",
-    description = "**Update the Docker daemon config**: deep-merge `registry_mirrors` / `insecure_registries` into `/etc/docker/daemon.json`, keeping every other key. Validates the result (mirrors are http(s) URLs; an http mirror's host:port must be an insecure registry), checks the resulting config with `dockerd --validate` when dockerd is present, then backs each file up (`daemon.json.bak-<unix nanos>`, newest 3 kept; `docker.cfg.bak`) and writes atomically, rolling every file back if a write fails. On Unraid the two keys persist as `DOCKER_OPTS` flags in `/boot/config/docker.cfg` and are removed from `daemon.json`; refused when rc.docker does not source `DOCKER_CFG` and pass `DOCKER_OPTS`. dockerd is restarted only with `restart` (it stops every container). Unsupported on macOS (colima: `colima start --edit`). With `dryRun`, returns the diff and the running containers a restart stops.",
-    domain = "docker",
-    verb = "daemon_config_update",
-    local_only = true,
-    role = "admin",
-    reaches = ["privileged.apply"],
-    dry_run_aware = true
-)]
-async fn docker_daemon_config_update(
+pub async fn docker_daemon_config_update(
     args: DockerDaemonConfigUpdateArgs,
     ctx: &ToolCtx,
 ) -> Result<DaemonConfigUpdateOutput> {

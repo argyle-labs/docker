@@ -173,16 +173,7 @@ async fn docker_stdout(args: &[&str]) -> std::result::Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-#[orca_tool(
-    id = "01a263f2-a828-79c3-a751-6af2ceb9b427",
-    description = "**Probe whether this docker host can enforce container limits**: cgroup v2 delegation inside an LXC, and `docker info`'s swap-limit warning, then pulls a small image if absent and creates and runs a throwaway limited container, reading its memory limit back. With `dry_run`, only reads; use that as a health check.",
-    domain = "docker",
-    verb = "host_probe",
-    local_only = true,
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_host_probe(
+pub async fn docker_host_probe(
     args: DockerHostProbeArgs,
     ctx: &ToolCtx,
 ) -> Result<DockerHostProbeOutput> {
@@ -317,16 +308,7 @@ pub struct DockerHostPrepareOutput {
     pub after: Option<CgroupAssessment>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a828-7bcc-bba0-8cde4e905293",
-    description = "**Prepare this docker host to enforce container limits.** Inside an LXC on cgroup v2 with OpenRC, installs and starts a boot service that moves every process in the root cgroup (init, gettys, anything else running there) into `/init.scope`, then delegates every controller, and caps docker's `DOCKER_ULIMIT` at the CT's hard open-files limit. dockerd is not restarted: the ulimit applies on its next start. Verify with `docker.host_probe`. With `dry_run`, returns the plan.",
-    domain = "docker",
-    verb = "host_prepare",
-    local_only = true,
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_host_prepare(
+pub async fn docker_host_prepare(
     args: DockerHostPrepareArgs,
     ctx: &ToolCtx,
 ) -> Result<DockerHostPrepareOutput> {

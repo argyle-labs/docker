@@ -1,4 +1,4 @@
-//! `docker.stack_volumes_export` / `docker.stack_volumes_import` — the named
+//! `stack_volumes_export` / `stack_volumes_import` — the named
 //! volumes of a stack move. Each half acts on its own host's engine: the
 //! source writes each data volume to a gzip tar beside a manifest of sha256
 //! sums; the target checks every sum before it creates a volume with the
@@ -575,15 +575,7 @@ pub async fn export(
     Ok(out)
 }
 
-#[orca_tool(
-    id = "01a263f2-a82e-7e5b-9f79-da290ffc4d27",
-    description = "**Export a stack's named volumes for a move** (source host): each data volume to a gzip tar, read through the Engine API, plus a manifest with every volume's labels, driver options, archive sha256 and size. Refused while running containers mount a data volume unless `allowRunning`. Anonymous volumes, cache-only volumes (redis, valkey, memcached, …) and volumes another project owns are skipped and listed with the reason.",
-    domain = "docker",
-    verb = "stack_volumes_export",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_volumes_export(
+pub async fn docker_stack_volumes_export(
     args: DockerStackVolumesExportArgs,
     ctx: &ToolCtx,
 ) -> Result<StackVolumesExportOutput> {
@@ -1438,15 +1430,7 @@ pub async fn import(
     Ok(out)
 }
 
-#[orca_tool(
-    id = "01a263f2-a82e-7efd-9740-4ee61743b15e",
-    description = "**Import a moved stack's named volumes** (target host) from a `docker.stack_volumes_export`: checks the manifest's sha256 and every archive's sum and entries before anything is created, then creates each volume with the source's labels and driver options and restores its data through the Engine API. A volume a running container mounts is refused; an existing volume that holds data is refused unless `force`, which removes and recreates it empty first. Skipped volumes are listed with the reason. Keep the stack down for the whole import: a container that starts on a volume between the last check and its upload is not seen.",
-    domain = "docker",
-    verb = "stack_volumes_import",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_volumes_import(
+pub async fn docker_stack_volumes_import(
     args: DockerStackVolumesImportArgs,
     ctx: &ToolCtx,
 ) -> Result<StackVolumesImportOutput> {

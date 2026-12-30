@@ -1,4 +1,4 @@
-//! `docker.engine_resources` — every volume and network name on this engine,
+//! `engine_resources` — every volume and network name on this engine,
 //! so a plugin labelling compose resources (dockge) can tell which already
 //! exist before claiming them.
 #![allow(clippy::disallowed_types)]
@@ -46,14 +46,7 @@ pub async fn collect(docker: &Docker) -> Result<EngineResources> {
 #[orca_struct(args)]
 pub struct DockerEngineResourcesArgs {}
 
-#[orca_tool(
-    id = "01a263f2-a822-7bce-9955-81ebcf613094",
-    description = "**Every volume and network name on this docker engine.** Lets another plugin (dockge's ownership labeller) check what exists before labelling compose resources. Read-only; admin.",
-    domain = "docker",
-    verb = "engine_resources",
-    role = "admin"
-)]
-async fn docker_engine_resources(
+pub async fn docker_engine_resources(
     _args: DockerEngineResourcesArgs,
     ctx: &ToolCtx,
 ) -> Result<EngineResources> {

@@ -178,13 +178,14 @@ mod tests {
     }
 
     #[test]
-    fn host_update_is_not_a_tool() {
+    fn registers_no_tools() {
         let manifest = plugin_toolkit::tool_manifest::manifest_for(
             &plugin_toolkit::tool_registry::INVENTORY_DISPATCHER,
             "docker.",
         )
         .unwrap();
-        assert!(manifest.contains("docker.stack_wait_healthy"), "{manifest}");
-        assert!(!manifest.contains("host_update"), "{manifest}");
+        let defs: Vec<plugin_toolkit::abi::ToolDef> =
+            plugin_toolkit::serde_json::from_str(&manifest).unwrap();
+        assert!(defs.is_empty(), "{manifest}");
     }
 }

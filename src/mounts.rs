@@ -434,16 +434,7 @@ pub fn select(
     Ok(execute::intersect(confirmed, stale))
 }
 
-#[orca_tool(
-    id = "01a263f2-a820-762b-bbe1-b8cdbe96339e",
-    description = "**Find containers holding a stale network mount**: a bind whose host source is on a network share (cifs/nfs/…) while the container sees local disk there, because it started before the share was mounted. With the dry run's `items`, restarts those still stale. Run after boot as a backstop to `docker.mount_gate`.",
-    domain = "docker",
-    verb = "mount_check",
-    local_only = true,
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_mount_check(
+pub async fn docker_mount_check(
     args: DockerMountCheckArgs,
     ctx: &ToolCtx,
 ) -> Result<DockerMountCheckOutput> {
@@ -804,16 +795,7 @@ pub struct DockerMountGateOutput {
     pub advice: Vec<String>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a820-71d4-9edd-bb0dc2fbf923",
-    description = "**Order dockerd after the network shares its containers bind.** systemd: a `docker.service` drop-in with `After=` each share's mount unit and `remote-fs.target` and `WantsMountsFor=` each share, then `systemctl daemon-reload`; a drop-in no share needs any more is removed. OpenRC: `netmount` added to `rc_use` and `rc_after` in `/etc/conf.d/docker`, and removed again once no share needs it. Soft ordering: a share that fails to mount never keeps dockerd down. Never restarts dockerd; the order applies from the next boot. With `dryRun`, returns the plan.",
-    domain = "docker",
-    verb = "mount_gate",
-    local_only = true,
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_mount_gate(
+pub async fn docker_mount_gate(
     args: DockerMountGateArgs,
     ctx: &ToolCtx,
 ) -> Result<DockerMountGateOutput> {

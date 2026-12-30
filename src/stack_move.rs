@@ -1,5 +1,5 @@
-//! `docker.stack_move_export` / `docker.stack_move_import` /
-//! `docker.stack_move_finish` — the per-host halves of moving a stack between
+//! `stack_move_export` / `stack_move_import` /
+//! `stack_move_finish` — the per-host halves of moving a stack between
 //! docker hosts. The source pins every image by digest, stops the stack and
 //! exports its named volumes beside a checksummed `move.json`; orca carries
 //! the bundle dir to the target, which verifies every sum, restores the
@@ -984,15 +984,7 @@ pub async fn export(
     Ok(out)
 }
 
-#[orca_tool(
-    id = "01a263f2-a822-7d6e-8047-425ee902c67a",
-    description = "**Export a stack for a move** (source host): pins every image by the digest this host runs, stops the stack unless `keepRunning`, exports its named volumes with sha256 sums, and writes `move.json` (mode 0600: container specs on the pinned images, networks, the volume manifest's sum) beside them. Env values with secret-shaped names go to the secrets domain; `move.json` holds only their references. A stop or export failure restarts what was stopped. Refused when an image cannot be pinned or a container's host config would not be recreated on the target.",
-    domain = "docker",
-    verb = "stack_move_export",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_move_export(
+pub async fn docker_stack_move_export(
     args: DockerStackMoveExportArgs,
     ctx: &ToolCtx,
 ) -> Result<StackMoveExportOutput> {
@@ -1339,15 +1331,7 @@ fn health_timeout(requested: Option<u64>) -> Duration {
     Duration::from_secs(requested.map_or(25, |s| s.clamp(1, 25)))
 }
 
-#[orca_tool(
-    id = "01a263f2-a822-7ed6-98ea-e9a26dddb6aa",
-    description = "**Bring a moved stack up on this host** (target): checks `move.json`'s sha256, restores the named volumes (every archive sum-checked before any volume is created; volumes on another driver or with driver options are refused), pulls each image by its pinned digest, creates the stack's bridge networks and recreates its containers on the pinned images with an allowlisted host config, every capability dropped and no new privileges, then waits until they are healthy. A stack that fails or is not healthy in time has its containers and created networks removed (`rolledBack`); restore the source with `docker.stack_move_finish` `restart`. Refused when one of its containers already exists here.",
-    domain = "docker",
-    verb = "stack_move_import",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_move_import(
+pub async fn docker_stack_move_import(
     args: DockerStackMoveImportArgs,
     ctx: &ToolCtx,
 ) -> Result<StackMoveImportOutput> {
@@ -1517,15 +1501,7 @@ pub async fn finish(
     Ok(out)
 }
 
-#[orca_tool(
-    id = "01a263f2-a822-774f-83e2-34a8b96216bb",
-    description = "**Finish a stack move on the source host**: once the target is healthy, `stop` the stack or `remove` its containers (volumes stay), only with the move's verified `bundle` and only the containers it moved, then delete the env secrets that bundle records; when the target failed, `restart` it as the rollback, keeping the secrets for a retry.",
-    domain = "docker",
-    verb = "stack_move_finish",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_move_finish(
+pub async fn docker_stack_move_finish(
     args: DockerStackMoveFinishArgs,
     ctx: &ToolCtx,
 ) -> Result<StackMoveFinishOutput> {

@@ -1,5 +1,5 @@
-//! `docker.stack_pull_pinned` — the target half of a stack move: pull each
-//! image of a `docker.stack_manifest` by its digest and tag it back to the
+//! `stack_pull_pinned` — the target half of a stack move: pull each
+//! image of a `stack_manifest` by its digest and tag it back to the
 //! reference compose names, so `compose up` on this host runs exactly what
 //! the source ran instead of pulling a newer `:latest`.
 #![allow(clippy::disallowed_types)]
@@ -185,15 +185,7 @@ pub struct DockerStackPullPinnedArgs {
     pub dry_run: bool,
 }
 
-#[orca_tool(
-    id = "01a263f2-a82d-706c-8c89-b868879e9f69",
-    description = "**Stage a moved stack's images on this host**: pull each image by the digest the source host runs and tag it to the reference compose uses, so the stack starts on identical images. A digest the registry no longer serves is reported as a `digestGone` finding, never substituted.",
-    domain = "docker",
-    verb = "stack_pull_pinned",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_pull_pinned(
+pub async fn docker_stack_pull_pinned(
     args: DockerStackPullPinnedArgs,
     ctx: &ToolCtx,
 ) -> Result<StackPullOutput> {

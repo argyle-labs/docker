@@ -563,7 +563,7 @@ fn has_tz(svc: &Value, contract: &Contract) -> std::result::Result<bool, String>
     Ok(false)
 }
 
-/// The `tz` and `healthcheck` items of `docker.manageability_audit`'s
+/// The `tz` and `healthcheck` items of `manageability_audit`'s
 /// contract each service of `cfg` lacks, and the ones orca cannot fill in.
 /// A service with any `healthcheck` key, `disable` included, is left alone.
 pub fn contract_plan(cfg: &Value, contract: &Contract) -> (Vec<Change>, Vec<String>) {

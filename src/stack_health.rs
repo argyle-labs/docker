@@ -1,4 +1,4 @@
-//! `docker.stack_wait_healthy` — the last step of a stack move: after `up`
+//! `stack_wait_healthy` — the last step of a stack move: after `up`
 //! on the target, wait until every container of the stack is running and
 //! passing its healthcheck, and report how long that took.
 #![allow(clippy::disallowed_types)]
@@ -173,14 +173,7 @@ pub struct DockerStackWaitHealthyArgs {
     pub timeout_secs: Option<u64>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a832-7433-9534-9bc7161806b1",
-    description = "**Wait for a stack to come up healthy**: polls every container of the compose project until all are running and passing their healthcheck (or declare none), or the timeout (at most 25 s) passes. One-shot containers that exited 0 count as done. Reports each container's readiness and the time waited; re-poll while `ready` is false to wait longer. Read-only.",
-    domain = "docker",
-    verb = "stack_wait_healthy",
-    role = "admin"
-)]
-async fn docker_stack_wait_healthy(
+pub async fn docker_stack_wait_healthy(
     args: DockerStackWaitHealthyArgs,
     ctx: &ToolCtx,
 ) -> Result<StackHealth> {

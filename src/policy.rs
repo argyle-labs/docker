@@ -9,7 +9,7 @@
 //! every setting that reaches the host (privileged, host or shared
 //! namespaces, extra capabilities, devices, binds outside the stack dir,
 //! other projects' volumes and networks, the host network) needs a grant.
-//! Grants are recorded by an admin through `docker.stack_allow`, either one
+//! Grants are recorded by an admin through `stack_allow`, either one
 //! by one or by approving what the stack runs now; approving an unregistered
 //! compose project registers it with its grants. Each is bound to a digest
 //! of its service's whole resolved definition (env files included) and to
@@ -1895,7 +1895,7 @@ async fn current_grants(docker: Option<&bollard::Docker>, row: &StackRow) -> Res
     Ok(found.iter().filter_map(Violation::grant).collect())
 }
 
-/// A grant string `docker.stack_allow` accepts.
+/// A grant string `stack_allow` accepts.
 fn validate_grant(grant: &str) -> Result<()> {
     if FIXED_GRANTS.contains(&grant) {
         return Ok(());
@@ -2043,15 +2043,7 @@ pub struct DockerStackAllowOutput {
     pub how_to_execute: Option<String>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a81f-7189-99c0-3e0ac32dd4b1",
-    description = "[MUTATES STATE] Add, remove or replace the compose policy grants of a managed stack, each bound to a service and its resolved definition, or adopt an existing compose project as a stack together with its grants. Never starts or changes containers. Applies unless `dryRun` is set; the result always shows the before/after grant diff.",
-    domain = "docker",
-    verb = "stack_allow",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_allow(
+pub async fn docker_stack_allow(
     args: DockerStackAllowArgs,
     ctx: &ToolCtx,
 ) -> Result<DockerStackAllowOutput> {
@@ -2216,7 +2208,7 @@ async fn stack_allow_from(
     })
 }
 
-/// Adopt discovered `row` as `docker.stack_allow` does with `dir`, `file`
+/// Adopt discovered `row` as `stack_allow` does with `dir`, `file`
 /// and `approve_current`: the same policy checks, grants for what it runs now.
 pub async fn adopt(
     row: &StackRow,
@@ -2270,15 +2262,7 @@ pub struct DockerStackAdoptOutput {
     pub backfill: stacks::Backfill,
 }
 
-#[orca_tool(
-    id = "01a263f2-a81f-7b38-99aa-ff6bec5d0b7b",
-    description = "[MUTATES STATE] Adopt every compose project discovered on this host as a registered stack, each through `docker.stack_allow` with `approveCurrent`, so the stack verbs can change it. A project that fails discovery or the policy checks is listed under `refused` with the reason. Never starts or changes containers or files; normalizing stays the stack `normalize` action. Applies unless `dryRun` is set.",
-    domain = "docker",
-    verb = "stack_adopt",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_adopt(
+pub async fn docker_stack_adopt(
     args: DockerStackAdoptArgs,
     ctx: &ToolCtx,
 ) -> Result<DockerStackAdoptOutput> {
@@ -2343,14 +2327,7 @@ pub struct DockerStackGrantsOutput {
     pub grants: Vec<String>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a81f-7e84-a8de-cdb75c3f6d9f",
-    domain = "docker",
-    verb = "stack_grants",
-    role = "admin",
-    description = "List the compose policy grants of a managed stack. Changes nothing."
-)]
-async fn docker_stack_grants(
+pub async fn docker_stack_grants(
     args: DockerStackGrantsArgs,
     ctx: &ToolCtx,
 ) -> Result<DockerStackGrantsOutput> {
@@ -2501,8 +2478,8 @@ pub struct DockerStackAdoptContainerOutput {
     pub how_to_execute: Option<String>,
 }
 
-/// The dir `docker.stack_adopt_container` would write `compose_yaml` to:
-/// resolved inside a stacks root (the same validation `docker.stack_allow`
+/// The dir `stack_adopt_container` would write `compose_yaml` to:
+/// resolved inside a stacks root (the same validation `stack_allow`
 /// does for an unregistered adopt's `dir`), and refused when anything is
 /// there already.
 fn free_stack_dir(dir: &str) -> Result<(PathBuf, String, PathBuf)> {
@@ -2521,7 +2498,7 @@ fn free_stack_dir(dir: &str) -> Result<(PathBuf, String, PathBuf)> {
 
 /// Writes `compose_yaml` as `file` in a freshly created `dir` (refusing a
 /// dir or file that is there already, even one created after
-/// [`free_stack_dir`] checked), then registers `name` as `docker.stack_allow`
+/// [`free_stack_dir`] checked), then registers `name` as `stack_allow`
 /// does for an unregistered adopt with `approve_current`: its grants are
 /// whatever the compose file just written needs.
 async fn write_and_register(
@@ -2573,15 +2550,7 @@ async fn write_and_register(
     Ok((row, allow))
 }
 
-#[orca_tool(
-    id = "01a263f2-a81f-7fd5-b41f-313dba80c2f1",
-    description = "[MUTATES STATE] Bring an unmanaged container (started by `docker run` or outside compose) under orca management: write `composeYaml` to a new stack dir, register it as `docker.stack_allow` does for an unregistered adopt with `approveCurrent`, then stop and remove `container` and run `docker compose up -d` in its place. Verifies the replacement container is running on `container`'s original image. Applies unless `dryRun` is set, which leaves `container`, the filesystem and the registry untouched and does not show the grants the stack would need, since those are computed from the compose file once it exists on disk.",
-    domain = "docker",
-    verb = "stack_adopt_container",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_adopt_container(
+pub async fn docker_stack_adopt_container(
     args: DockerStackAdoptContainerArgs,
     ctx: &ToolCtx,
 ) -> Result<DockerStackAdoptContainerOutput> {
@@ -2716,7 +2685,6 @@ async fn stack_adopt_container(
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-    use plugin_toolkit::contract::OrcaToolDef;
     use plugin_toolkit::serde_json::json;
 
     /// Lexical resolution: no filesystem, `..` refused as the real one does.
@@ -5301,10 +5269,6 @@ mod tests {
 
     #[test]
     fn stack_allow_is_admin_only_on_the_dry_run_and_execute() {
-        fn admin_self_gated<T: OrcaToolDef>() {
-            assert_eq!(T::REQUIRED_ROLE, "admin");
-        }
-        admin_self_gated::<DockerStackAllow>();
         for ctx in crate::test_support::non_admins() {
             for (execute, dir) in [false, true].into_iter().flat_map(|e| {
                 [None, Some("/opt/stacks/web".to_string())]

@@ -1,4 +1,4 @@
-//! `docker.path_writable` — whether the plugin's own user can create files in
+//! `path_writable` — whether the plugin's own user can create files in
 //! a directory, proven by creating and removing a temp file there.
 
 use std::path::Path;
@@ -46,14 +46,7 @@ pub fn probe(path: &str) -> Result<PathWritableOutput> {
     })
 }
 
-#[orca_tool(
-    id = "01a263f2-a833-7205-826c-6b86bac22186",
-    domain = "docker",
-    verb = "path_writable",
-    role = "read",
-    description = "**Can orca write here**: creates and removes a temp file in `path` as the plugin's user and reports whether that worked, with the uid/gid tried."
-)]
-async fn docker_path_writable(
+pub async fn docker_path_writable(
     args: DockerPathWritableArgs,
     _ctx: &ToolCtx,
 ) -> Result<PathWritableOutput> {

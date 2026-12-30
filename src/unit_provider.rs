@@ -908,7 +908,7 @@ impl DockerUnitProvider {
         }
         stacks::require_not_discovered(&p.name, self.adapter.present_client().as_ref()).await?;
         let source = current.clone();
-        // Grants are set only through the admin-only `docker.stack_allow`,
+        // Grants are set only through the admin-only `stack_allow`,
         // and stay bound to the services and images they name.
         let row = stacks::payload_row(
             &p.name,
@@ -1354,7 +1354,7 @@ pub struct StackLogs {
 pub struct StackEditPayload {
     /// New compose file contents, checked against the compose policy (see
     /// [`crate::policy`]): settings that reach the host need a grant from
-    /// `docker.stack_allow` for their service and image.
+    /// `stack_allow` for their service and image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_yaml: Option<String>,
     /// New `.env` contents.

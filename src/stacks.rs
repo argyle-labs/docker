@@ -62,7 +62,7 @@ pub struct StackRow {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_files: Vec<String>,
     /// The compose project the stack runs as, once known; unset reads as
-    /// `name`. `docker.stack_adopt` fills it in for rows without one.
+    /// `name`. `stack_adopt` fills it in for rows without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
 }
@@ -1659,7 +1659,7 @@ pub async fn discovered_here(name: &str) -> Option<StackRow> {
 }
 
 /// What [`require_registered`] does with a discovered, unregistered project.
-/// Only `docker.stack_adopt` registers one.
+/// Only `stack_adopt` registers one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Adoption {
     Refuse,

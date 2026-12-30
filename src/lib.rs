@@ -203,31 +203,6 @@ async fn run_split(
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_tool_taking_dry_run_lets_core_forward_it() {
-        use plugin_toolkit::abi::{ToolDef, ToolFlag};
-        let manifest = plugin_toolkit::tool_manifest::manifest_for(
-            &plugin_toolkit::tool_registry::INVENTORY_DISPATCHER,
-            "docker.",
-        )
-        .unwrap();
-        let defs: Vec<ToolDef> = plugin_toolkit::serde_json::from_str(&manifest).unwrap();
-        for def in &defs {
-            let reads_dry_run = def
-                .input_schema
-                .get("properties")
-                .and_then(|p| p.get("dryRun"))
-                .is_some();
-            if reads_dry_run {
-                assert!(
-                    def.has(ToolFlag::DryRunAware) || !def.has(ToolFlag::Ungated),
-                    "{} reads dryRun but core refuses to forward it",
-                    def.name
-                );
-            }
-        }
-    }
-
     fn sh(script: &str) -> plugin_toolkit::process::Command {
         plugin_toolkit::process::Command::new("/bin/sh").args(["-c", script])
     }

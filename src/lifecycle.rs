@@ -1,6 +1,6 @@
-//! Docker engine lifecycle tool surface.
+//! Docker engine lifecycle, and the `docker-engine` backup kind.
 //!
-//! Net-new over the inventory/compose surface: these `#[orca_tool]`s own the
+//! Net-new over the inventory/compose surface: these functions own the
 //! deploy lifecycle of the **docker engine itself** on a host — provision
 //! (install + start), update (upgrade the engine package / image set), and
 //! back up the engine's persistent state (registered runtimes + colima VM
@@ -14,8 +14,13 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use plugin_toolkit::abi::BackendDef;
+use plugin_toolkit::backend_def::backup_kind_backend_def;
+use plugin_toolkit::backup::{BackupKindPlugin, dispatch_kind_op};
+use plugin_toolkit::contract::backup::BackupOutcome;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::process::{Command, Output};
+use plugin_toolkit::serde_json::Value;
 
 use crate::{engine_state, execute};
 
@@ -193,16 +198,7 @@ pub struct DockerInstallOutput {
     pub how_to_execute: Option<String>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a830-7f00-8803-ee5ada4a5d95",
-    description = "**Provision a container runtime on this host.** Runs `scripts/install.sh`, which installs the requested runtime (docker engine, colima, or podman) via the right method for this target — brew on macOS; apt/apk/pacman/dnf on Linux; rpm-ostree layering on atomic hosts (Bazzite/Silverblue) — and starts it. Idempotent: a present, running runtime is left untouched. With `dry_run`, returns what would run and changes nothing.",
-    domain = "docker",
-    verb = "install",
-    local_only = true,
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_install(args: DockerInstallArgs, ctx: &ToolCtx) -> Result<DockerInstallOutput> {
+pub async fn docker_install(args: DockerInstallArgs, ctx: &ToolCtx) -> Result<DockerInstallOutput> {
     let args = DockerInstallArgs {
         dry_run: args.dry_run || ctx.dry_run(),
         ..args
@@ -259,16 +255,7 @@ pub struct DockerEngineUpdateOutput {
     pub how_to_execute: Option<String>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a830-7c02-b800-e72dfd14be58",
-    description = "**Upgrade a container runtime** on this host. Runs `scripts/update.sh`, which bumps the runtime (docker engine, colima/lima, or podman) to the latest available release and restarts the daemon. Distinct from `docker.update`, which patches a registered runtime. With `dry_run`, returns what would run and changes nothing.",
-    domain = "docker",
-    verb = "engine_update",
-    local_only = true,
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_engine_update(
+pub async fn docker_engine_update(
     args: DockerEngineUpdateArgs,
     ctx: &ToolCtx,
 ) -> Result<DockerEngineUpdateOutput> {
@@ -338,16 +325,7 @@ pub struct DockerBackupOutput {
     pub how_to_execute: Option<String>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a830-7478-83db-763c7ebdc64e",
-    description = "**Back up the engine's persistent state** (the colima/lima profile dir, or a supplied state path inside it) to a `.tar.gz` in the destination directory. Captures the engine VM profile + config so a reprovisioned host can be restored. With `dry_run`, returns what would run and changes nothing.",
-    domain = "docker",
-    verb = "backup",
-    local_only = true,
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_backup(args: DockerBackupArgs, ctx: &ToolCtx) -> Result<DockerBackupOutput> {
+pub async fn docker_backup(args: DockerBackupArgs, ctx: &ToolCtx) -> Result<DockerBackupOutput> {
     let args = DockerBackupArgs {
         dry_run: args.dry_run || ctx.dry_run(),
         ..args
@@ -442,16 +420,7 @@ pub struct DockerRestoreOutput {
     pub how_to_execute: Option<String>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a830-70b0-acf7-4accca0d86be",
-    description = "**Restore the engine's persistent state** from a `.tar.gz` produced by `docker.backup`, unpacking it into the colima/lima profile dir (or a supplied state path inside it). Pair with `docker.install` to rebuild a host from a backup. An archive with any entry that could land outside the state dir is refused, as is a state dir already holding a symlink that leaves it. With `dry_run`, returns what would run and changes nothing.",
-    domain = "docker",
-    verb = "restore",
-    local_only = true,
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_restore(args: DockerRestoreArgs, ctx: &ToolCtx) -> Result<DockerRestoreOutput> {
+pub async fn docker_restore(args: DockerRestoreArgs, ctx: &ToolCtx) -> Result<DockerRestoreOutput> {
     let args = DockerRestoreArgs {
         dry_run: args.dry_run || ctx.dry_run(),
         ..args
@@ -494,16 +463,7 @@ async fn restore(
 ) -> Result<DockerRestoreOutput> {
     execute::require_admin(RESTORE_TOOL, ctx)?;
     let mut file = open_archive(&args.archive, roots)?;
-    let state = state_dir(args.state_path.as_deref(), home)?;
-    let outward = engine_state::outward_links(&state)?;
-    if !outward.is_empty() {
-        bail!(
-            "state dir '{}' holds symlinks leading outside it: {}",
-            state.display(),
-            outward.join(", ")
-        );
-    }
-    engine_state::validate(&mut file)?;
+    let state = verified_state(&mut file, args.state_path.as_deref(), home)?;
     let state_path = state.to_string_lossy().into_owned();
     if args.dry_run {
         return Ok(DockerRestoreOutput {
@@ -514,14 +474,7 @@ async fn restore(
             how_to_execute: Some(format!("re-invoke {RESTORE_TOOL} without `dry_run`")),
         });
     }
-    if let Some(parent) = state.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create '{}'", parent.display()))?;
-    }
-    if state_dir(args.state_path.as_deref(), home)? != state {
-        bail!("state dir '{}' moved while it was created", state.display());
-    }
-    let leftover = engine_state::restore_into(&mut file, &state)?;
+    let leftover = unpack(&mut file, &state, args.state_path.as_deref(), home)?;
     Ok(DockerRestoreOutput {
         dry_run: false,
         restored: true,
@@ -531,10 +484,135 @@ async fn restore(
     })
 }
 
+/// The state dir to restore `file` into, once the archive and the dir it
+/// would replace have both been checked.
+fn verified_state(
+    file: &mut std::fs::File,
+    requested: Option<&str>,
+    home: &str,
+) -> Result<PathBuf> {
+    let state = state_dir(requested, home)?;
+    let outward = engine_state::outward_links(&state)?;
+    if !outward.is_empty() {
+        bail!(
+            "state dir '{}' holds symlinks leading outside it: {}",
+            state.display(),
+            outward.join(", ")
+        );
+    }
+    engine_state::validate(file)?;
+    Ok(state)
+}
+
+fn unpack(
+    file: &mut std::fs::File,
+    state: &Path,
+    requested: Option<&str>,
+    home: &str,
+) -> Result<Option<PathBuf>> {
+    if let Some(parent) = state.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create '{}'", parent.display()))?;
+    }
+    if state_dir(requested, home)? != state {
+        bail!("state dir '{}' moved while it was created", state.display());
+    }
+    engine_state::restore_into(file, state)
+}
+
+/// The `docker-engine` backup kind: the engine's state dir, archived into the
+/// payload dir orca hands over and restored from it.
+pub struct EngineStateKind;
+
+pub const BACKUP_KIND: &str = "docker-engine";
+const BACKUP_PREFIX: &str = "docker.__backup_engine_state";
+
+impl EngineStateKind {
+    fn home() -> String {
+        std::env::var("HOME").unwrap_or_default()
+    }
+
+    fn archive_in(payload_dir: &Path) -> Result<PathBuf> {
+        let mut found = std::fs::read_dir(payload_dir)
+            .with_context(|| format!("failed to read '{}'", payload_dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with("docker-engine-state-") && n.ends_with(".tar.gz")
+                })
+            });
+        match (found.next(), found.next()) {
+            (Some(one), None) => Ok(one),
+            (None, _) => bail!("no engine state archive in '{}'", payload_dir.display()),
+            (Some(_), Some(_)) => bail!(
+                "more than one engine state archive in '{}'",
+                payload_dir.display()
+            ),
+        }
+    }
+
+    fn pack_into(payload_dir: &Path) -> Result<BackupOutcome> {
+        let state = state_dir(None, &Self::home())?;
+        if !state.is_dir() {
+            bail!("state path '{}' is not a directory", state.display());
+        }
+        let stamp = plugin_toolkit::time::now().compact();
+        let (archive, excluded) = engine_state::pack(&state, &state, payload_dir, &stamp)?;
+        Ok(BackupOutcome {
+            checksum: None,
+            note: Some(if excluded.is_empty() {
+                archive.display().to_string()
+            } else {
+                format!("{}; left out: {}", archive.display(), excluded.join(", "))
+            }),
+            unchanged: false,
+        })
+    }
+
+    fn unpack_from(payload_dir: &Path) -> Result<()> {
+        let home = Self::home();
+        let archive = Self::archive_in(payload_dir)?;
+        let root = payload_dir.to_string_lossy().into_owned();
+        let mut file = open_archive(&archive.to_string_lossy(), &[root])?;
+        let state = verified_state(&mut file, None, &home)?;
+        unpack(&mut file, &state, None, &home)?;
+        Ok(())
+    }
+}
+
+impl BackupKindPlugin for EngineStateKind {
+    fn kind(&self) -> &str {
+        BACKUP_KIND
+    }
+
+    fn backup(
+        &self,
+        payload_dir: &Path,
+        _instance: &str,
+    ) -> std::result::Result<BackupOutcome, String> {
+        Self::pack_into(payload_dir).map_err(|e| format!("{e:#}"))
+    }
+
+    fn restore(&self, payload_dir: &Path, _instance: &str) -> std::result::Result<(), String> {
+        Self::unpack_from(payload_dir).map_err(|e| format!("{e:#}"))
+    }
+}
+
+pub fn backup_backend_def() -> BackendDef {
+    backup_kind_backend_def(BACKUP_KIND, BACKUP_PREFIX)
+}
+
+pub fn backup_dispatcher(tool: &str, args: Value) -> Option<std::result::Result<Value, Value>> {
+    let op = tool
+        .strip_prefix(BACKUP_PREFIX)
+        .and_then(|s| s.strip_prefix('.'))?;
+    Some(dispatch_kind_op(&EngineStateKind, op, args))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plugin_toolkit::contract::{CallerIdentity, OrcaToolDef};
+    use plugin_toolkit::contract::CallerIdentity;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn block<F: std::future::Future>(f: F) -> F::Output {
@@ -546,16 +624,20 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_verbs_require_admin_and_own_their_execute_flag() {
-        // LOCAL_ONLY is not asserted: it is compile-time metadata the host
-        // does not enforce for plugin tools.
-        fn admin_self_gated<T: OrcaToolDef>() {
-            assert_eq!(T::REQUIRED_ROLE, "admin", "{}", T::NAME);
-        }
-        admin_self_gated::<DockerInstall>();
-        admin_self_gated::<DockerEngineUpdate>();
-        admin_self_gated::<DockerBackup>();
-        admin_self_gated::<DockerRestore>();
+    fn the_backup_kind_restores_from_the_one_archive_in_its_payload() {
+        let payload = tempfile::tempdir().unwrap();
+        let err = EngineStateKind::archive_in(payload.path()).unwrap_err();
+        assert!(err.to_string().contains("no engine state archive"), "{err}");
+        let archive = payload.path().join("docker-engine-state-a.tar.gz");
+        std::fs::write(&archive, "").unwrap();
+        std::fs::write(payload.path().join("other.tar.gz"), "").unwrap();
+        assert_eq!(
+            EngineStateKind::archive_in(payload.path()).unwrap(),
+            archive
+        );
+        std::fs::write(payload.path().join("docker-engine-state-b.tar.gz"), "").unwrap();
+        let err = EngineStateKind::archive_in(payload.path()).unwrap_err();
+        assert!(err.to_string().contains("more than one"), "{err}");
     }
 
     #[test]

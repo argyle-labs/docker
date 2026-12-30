@@ -1,4 +1,4 @@
-//! `docker.container_delete` — remove one container by engine id. A running
+//! `container_delete` — remove one container by engine id. A running
 //! container is refused unless `force`; the dry run inspects and reports the
 //! exact container that would be removed.
 
@@ -116,15 +116,7 @@ pub async fn apply(
     Ok(out)
 }
 
-#[orca_tool(
-    id = "01a263f2-a829-72df-aa94-14749a0b7a44",
-    description = "**Remove a container** by id. Refuses a running container unless `force`; anonymous volumes are kept. `dryRun` reports the container that would be removed.",
-    domain = "docker",
-    verb = "container_delete",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_container_delete(
+pub async fn docker_container_delete(
     args: DockerContainerDeleteArgs,
     ctx: &ToolCtx,
 ) -> Result<ContainerDeleteOutput> {

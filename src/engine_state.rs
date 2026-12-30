@@ -1,4 +1,4 @@
-//! The engine-state archive behind `docker.backup` / `docker.restore`.
+//! The engine-state archive behind `backup` / `restore`.
 //!
 //! Both directions run in-process over one open file: restore checks every
 //! entry from the same reader it extracts from, so neither a swapped path nor

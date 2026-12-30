@@ -1,4 +1,4 @@
-//! `docker.stack_bindings` and `docker.stack_relocate`: a stack's bind mounts
+//! `stack_bindings` and `stack_relocate`: a stack's bind mounts
 //! judged against its dir, and moving the stack dir to another root on the
 //! same host.
 
@@ -92,14 +92,7 @@ pub struct StackBindingsOutput {
     pub stacks: Vec<StackBindings>,
 }
 
-#[orca_tool(
-    id = "01a263f2-a825-7be2-9f6c-8e2b4bb37cc2",
-    domain = "docker",
-    verb = "stack_bindings",
-    role = "read",
-    description = "**List each stack's bind mounts** and whether each lies inside the stack's own dir (moves with it) or outside (stays put). Read-only."
-)]
-async fn docker_stack_bindings(
+pub async fn docker_stack_bindings(
     args: DockerStackBindingsArgs,
     _ctx: &ToolCtx,
 ) -> Result<StackBindingsOutput> {
@@ -569,15 +562,7 @@ async fn relocate(args: &DockerStackRelocateArgs) -> Result<RelocateOutput> {
     })
 }
 
-#[orca_tool(
-    id = "01a263f2-a825-7328-93f6-1afe3c91ce32",
-    description = "**Move a stack to another root on this host**: takes the stack down, copies its dir (bind data inside it included) to `<newRoot>/<stack>` keeping modes and owners, verifies every file's sha256, repoints the registry, brings it up there and waits for health (re-poll `docker.stack_wait_healthy` while `ready` is false). Absolute paths into the old dir are refused unless `rewrite`. The old dir is kept and returned for later deletion. `dryRun` returns the binds, rewrites, file count and bytes.",
-    domain = "docker",
-    verb = "stack_relocate",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_relocate(
+pub async fn docker_stack_relocate(
     args: DockerStackRelocateArgs,
     ctx: &ToolCtx,
 ) -> Result<RelocateOutput> {
