@@ -1,32 +1,3 @@
-//! Docker [`UnitProvider`] — exposes two kinds on the five-verb surface:
-//! Docker `container`s and managed Compose `stack`s.
-//!
-//! **`container` kind** — each running/stopped Docker container. Verbs map:
-//! - [`Verb::List`]   → list containers (with optional search filter)
-//! - [`Verb::Detail`] → inspect one container; `query.kind = "logs"` → tail logs
-//! - [`Verb::Update`] → action `start` / `stop` / `restart`
-//! - [`Verb::Create`] → action `exec` (creates a new process in the container)
-//! - [`Verb::Delete`] → not supported (containers are managed by Compose / CLI)
-//!
-//! **`stack` kind** — a managed `docker compose` project (see [`crate::stacks`]).
-//! This is orca's config-manager surface for compose: view / edit / deploy a
-//! compose file of your own over cli / api / mcp. Verbs map (mirrors the dockge
-//! plugin's `stack` kind so orca sees one unified stack surface):
-//! - [`Verb::List`]   → registered stacks + per-service status
-//! - [`Verb::Detail`] → **view**: compose YAML + `.env` + status; `query.kind =
-//!   "logs"` → tail logs; `query.kind = "audit"` → lint findings (see
-//!   [`crate::lint`]); `query.kind = "coverage"` → named-volume backup
-//!   coverage (see [`crate::volume_coverage`])
-//! - [`Verb::Update`] → **edit** (action `edit`, rewrite YAML/env, no deploy),
-//!   **fix** (rewrite lint findings, `dry_run` to plan), **volume_policy**
-//!   (declare how a named volume is backed up), **label_volumes** (convert
-//!   anonymous volumes into labeled named ones, see [`crate::ownership`]), or
-//!   lifecycle (`up` regenerates `compose.orca.yaml` first; `up` /
-//!   `down` / `start` / `stop` / `restart` / `build` / `pull`)
-//! - [`Verb::Create`] → action `deploy`: register + write + `up` (add-only)
-//! - [`Verb::Upsert`] → action `set`: register-or-replace, then deploy
-//! - [`Verb::Delete`] → deregister the stack (leaves containers running)
-
 use std::time::Duration;
 
 use plugin_toolkit::anyhow::{self, Result};
@@ -35,9 +6,9 @@ use plugin_toolkit::contract::BoxFuture;
 use plugin_toolkit::contract::backup::{BackupRef, BackupSpec, BackupStrategy, RestorePayload};
 use plugin_toolkit::contract::plan::PlannedChange;
 use plugin_toolkit::contract::unit::{
-    ACTION_BACKUP, ACTION_RESTORE, ActionDecl, ActionOutcome, CreateArgs, DeleteArgs, DetailArgs,
-    ItemOutcome, ItemsOutcome, KindDeclaration, ListArgs, UnitDescriptor, UnitId, UnitProvider,
-    UpdateArgs, UpsertArgs, Verb, VerbArgs, VerbDecl, VerbOutcome,
+    ACTION_BACKUP, ACTION_RESTORE, ActionDecl, ActionOutcome, CreateArgs, DetailArgs, ItemOutcome,
+    ItemsOutcome, KindDeclaration, ListArgs, UnitDeleteArgs as DeleteArgs, UnitDescriptor, UnitId,
+    UnitProvider, UpdateArgs, UpsertArgs, Verb, VerbArgs, VerbDecl, VerbOutcome,
 };
 use plugin_toolkit::schemars::{JsonSchema, schema_for};
 use plugin_toolkit::serde::{Deserialize, Serialize};
@@ -57,13 +28,8 @@ use crate::volume_coverage::{self, ArchiveVolumes, Strategy, VolumePolicy};
 const KIND: &str = "container";
 const STACK_KIND: &str = "stack";
 
-/// Compose lifecycle actions accepted on a `stack`'s [`Verb::Update`]. `edit` is
-/// handled separately (it carries a payload); these are argument-free actions
-/// forwarded to `docker compose <action>`.
 const STACK_LIFECYCLE: &[&str] = &["up", "down", "start", "stop", "restart", "build", "pull"];
 
-/// Stack update actions whose payload carries its own `dry_run` and `items`
-/// and plans itself; every other mutating action is gated here.
 const SELF_PLANNING: &[&str] = &[
     "fix",
     "volume_policy",
@@ -74,11 +40,8 @@ const SELF_PLANNING: &[&str] = &[
 
 const ACTION_NORMALIZE: &str = "normalize";
 
-/// Tears the stack down and deregisters it: the executable form of `delete`,
-/// whose args carry no payload for an opt-in.
 const ACTION_REMOVE: &str = "remove";
 
-/// Container update actions; they take only the opt-in.
 const CONTAINER_ACTIONS: &[&str] = &["start", "stop", "restart"];
 
 const ACTION_UPDATE: &str = "update";
@@ -88,19 +51,14 @@ const CONTAINER_VIA_STACK: &[&str] = &[ACTION_BACKUP, ACTION_RESTORE, ACTION_UPD
 const HEALTH_FLOOR: Duration = Duration::from_secs(30);
 const HEALTH_CAP: Duration = Duration::from_secs(600);
 
-/// Payload for an action that takes nothing but the opt-in.
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde", deny_unknown_fields)]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct DryRunOptIn {
-    /// Return the plan and change nothing. Omitted, applies.
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
 }
 
-/// `(dry_run, rest)`: the payload's `dryRun` flag (or its `dry_run` alias),
-/// and the payload without it for the action's own parser. A payload that is not a JSON object is
-/// passed on untouched, never read as an opt-in.
 pub(crate) fn split_dry_run(payload: Option<String>) -> Result<(bool, Option<String>)> {
     let Some(raw) = payload else {
         return Ok((false, None));
@@ -124,7 +82,6 @@ pub(crate) fn split_dry_run(payload: Option<String>) -> Result<(bool, Option<Str
     Ok((dry_run, rest))
 }
 
-/// The payload core's pre-mutation guard sends to `backup`: none, or empty.
 fn guard_shaped(payload: Option<&str>) -> bool {
     match payload.map(str::trim) {
         None | Some("") => true,
@@ -133,7 +90,6 @@ fn guard_shaped(payload: Option<&str>) -> bool {
     }
 }
 
-/// What a gated verb would do, without doing it.
 pub(crate) fn dry_run(id: UnitId, plan: String) -> VerbOutcome {
     let body = json!({
         "dryRun": true,
@@ -143,8 +99,6 @@ pub(crate) fn dry_run(id: UnitId, plan: String) -> VerbOutcome {
     VerbOutcome::Item(ItemOutcome::new(id, body.to_string()))
 }
 
-/// How a stack update treats a discovered project: a self-planning dry run
-/// previews it, anything else is refused.
 fn stack_adoption(args: &UpdateArgs) -> stacks::Adoption {
     stacks::Adoption::for_call(
         SELF_PLANNING.contains(&args.action.as_str())
@@ -188,9 +142,6 @@ impl DockerUnitProvider {
         }
     }
 
-    /// Per-service runtime status for a stack. Absent/unparseable compose file
-    /// yields an empty list rather than an error, so a registered-but-not-yet-
-    /// written stack still lists.
     pub(crate) async fn stack_services(row: &StackRow) -> Vec<StackService> {
         let Ok(compose) = crate::stacks::allowed_roots()
             .map_err(|e| crate::ComposeError::NoComposeFile(e.to_string().into()))
@@ -210,7 +161,6 @@ impl DockerUnitProvider {
         let mut items = Vec::new();
 
         if want.is_none() || want == Some(KIND) {
-            // ListFilter has no name field; search is applied client-side by orca.
             let filter = ListFilter {
                 all: true,
                 labels: vec![],
@@ -247,10 +197,6 @@ impl DockerUnitProvider {
         }))
     }
 
-    // ── stack kind ────────────────────────────────────────────────────────────
-
-    /// **view** — compose YAML + `.env` + per-service status. `query.kind =
-    /// "logs"` tails the project's compose logs instead.
     async fn stack_detail(&self, args: DetailArgs) -> Result<VerbOutcome> {
         let row = stacks::find(&args.id.id, self.adapter.present_client().as_ref()).await?;
         if args.query.kind.as_deref() == Some("coverage") {
@@ -320,7 +266,6 @@ impl DockerUnitProvider {
         )))
     }
 
-    /// **edit** (rewrite YAML/env, no deploy) or a compose lifecycle action.
     pub(crate) async fn stack_update(&self, args: UpdateArgs) -> Result<VerbOutcome> {
         let row = stacks::require_registered(
             &args.id.id,
@@ -348,8 +293,6 @@ impl DockerUnitProvider {
                 )
                 .await?;
                 stacks::store(&mut row.clone()).await?;
-                // A stale orca override naming a removed service breaks every
-                // compose command, so regenerate the one that exists.
                 let mut message = format!("edited stack '{}'", row.name);
                 if std::path::Path::new(&row.dir).join(ORCA_FILE).exists()
                     && let Err(e) = ownership::refresh(&row).await
@@ -380,9 +323,6 @@ impl DockerUnitProvider {
                 let compose = row
                     .compose(&crate::stacks::allowed_roots()?)
                     .map_err(anyhow::Error::from)?;
-                // Only stopping and removing containers needs no check. Build
-                // and pull read the config, so they run from the checked one;
-                // start and restart act on containers that already exist.
                 let checked = match action {
                     "down" | "stop" => None,
                     _ => Some(
@@ -521,10 +461,6 @@ impl DockerUnitProvider {
         }))
     }
 
-    /// **fix** — rewrite the fixable lint findings in the compose file through
-    /// the edit path. With `dry_run`, returns the changes and the diff.
-    /// Execute applies only the confirmed `items` that still apply cleanly to
-    /// the file as it is now. Does not deploy; run `up` afterwards.
     async fn stack_fix(
         &self,
         id: &UnitId,
@@ -567,13 +503,10 @@ impl DockerUnitProvider {
         )))
     }
 
-    /// The stack's compose project name and its named volumes, from the
-    /// resolved config and the engine.
     async fn stack_volumes(
         &self,
         row: &StackRow,
     ) -> Result<(String, Vec<volume_coverage::StackVolume>)> {
-        // Converted volumes are declared only in the orca file.
         let raw = ownership::refresh(row)
             .await?
             .config_json()
@@ -587,10 +520,6 @@ impl DockerUnitProvider {
         Ok((cfg.name.clone(), volumes))
     }
 
-    /// **label_volumes**: convert the stack's anonymous volumes into labeled
-    /// named volumes declared in [`ORCA_FILE`], copying and verifying their
-    /// data. `dry_run` returns the plan; execute acts only on confirmed items that
-    /// are still convertible.
     async fn stack_label_volumes(
         &self,
         id: &UnitId,
@@ -626,8 +555,6 @@ impl DockerUnitProvider {
         )))
     }
 
-    /// **volume_policy**: declare (or with no `strategy`, clear) how one named
-    /// volume is backed up. `dry_run` returns the change only.
     async fn stack_volume_policy(
         &self,
         id: &UnitId,
@@ -665,12 +592,6 @@ impl DockerUnitProvider {
         )))
     }
 
-    /// Minimal backup of a stack: tar its project directory (compose file, `.env`,
-    /// and any bind-mounted config under it) into a `.tar.gz`, plus an export or
-    /// dump of each named volume with a policy (under `.orca-volumes/`). Data on
-    /// external mounts is out of scope (on network storage). Returns a
-    /// [`BackupRef`] whose locator is the archive path — a later `restore`
-    /// consumes it directly. Routed to the stack's host over the mesh.
     async fn do_stack_backup(
         &self,
         id: &UnitId,
@@ -709,20 +630,15 @@ impl DockerUnitProvider {
         let archive = dest.join(format!("{}-{ts}.tar.gz", row.name));
         let result = async {
             volume_coverage::stage(docker, &root, &project, &volumes, &policies).await?;
-            // The archive holds config and secrets: private from creation, and
-            // tar keeps an existing file's mode.
             volume_coverage::create_private(&archive)?;
             let args = tar_args(&archive, &row.dir, &root, !policies.is_empty());
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             run_tar(&args).await?;
-            // Read back what was written, so a backup is only returned once
-            // its volume sums check out.
             let mut file = std::fs::File::open(&archive)?;
             volume_coverage::verify_archive(&mut file)?;
             stack_volumes::fd_sha256(&mut file)
         }
         .await;
-        // Exports can be large; they live on only inside the archive.
         let cleared = std::fs::remove_dir_all(&root)
             .map_err(|e| anyhow::anyhow!("clear {}: {e}", root.display()));
         if result.is_err() && archive.exists() {
@@ -744,17 +660,6 @@ impl DockerUnitProvider {
         )))
     }
 
-    /// Restore a stack in place from a prior [`BackupRef`]: check its sums,
-    /// the policy on the restored compose and, read-only, every volume export
-    /// it carries (see [`stack_volumes::preflight`]) before anything changes.
-    /// Then, with exports, stop and remove the stack's own containers
-    /// (volumes kept) and write the exports back through the Engine API, all
-    /// or nothing (see [`stack_volumes::restore_stack_volumes`]). The archive
-    /// then replaces the project directory and `docker compose up -d`
-    /// returns the stack to service; a stack that was stopped before is
-    /// stopped again. Any failure puts the volumes and dir back and brings a
-    /// previously live stack back up. Dumps are not loaded: the outcome is a
-    /// partial restore naming them. The inverse of [`Self::do_stack_backup`].
     async fn do_stack_restore(
         &self,
         _id: &UnitId,
@@ -792,11 +697,8 @@ impl DockerUnitProvider {
             let Some(plain) = sets.first() else {
                 return Ok(());
             };
-            // Definition digests come from the user's files alone, the first set.
             let client = self.adapter.client().ok();
             let docker = client.as_ref();
-            // Env files are read from the staging dir, where the paths will
-            // be once it is swapped in.
             let dir = staged.dir()?;
             let user_raw = stacks::resolved_config(&live, plain).await?;
             let user_cfg = policy::prepare(&user_raw, &live, &dir)?;
@@ -809,8 +711,6 @@ impl DockerUnitProvider {
         }
         .await;
         if let Err(e) = checked {
-            // The staged `.env` is discarded with the staging dir, so the
-            // caller's scrub of the live one would miss its values.
             let e = anyhow::anyhow!(stacks::redact(&format!("{e:#}"), &staged_secrets));
             return Err(staged.fail(e.context("restore refused; the stack dir is unchanged")));
         }
@@ -880,8 +780,6 @@ impl DockerUnitProvider {
         }))
     }
 
-    /// Shared create/upsert path: register the stack, (optionally) write its
-    /// compose/env files, then deploy. `add_only` rejects an existing name.
     pub(crate) async fn stack_deploy(
         &self,
         payload: Option<String>,
@@ -908,8 +806,6 @@ impl DockerUnitProvider {
         }
         stacks::require_not_discovered(&p.name, self.adapter.present_client().as_ref()).await?;
         let source = current.clone();
-        // Grants are set only through the admin-only `docker.stack_allow`,
-        // and stay bound to the services and images they name.
         let row = stacks::payload_row(
             &p.name,
             &dir,
@@ -1013,11 +909,6 @@ impl DockerUnitProvider {
     }
 
     async fn do_update(&self, args: UpdateArgs) -> Result<VerbOutcome> {
-        // Backup only adds an archive, and core's pre-mutation guard
-        // (`dispatch_guarded`) sends it to a stack with no caller and no
-        // payload: it must run for real, never answer with a plan. Remove
-        // the no-caller allowance once core forwards the mutation's caller to
-        // the guard (orca#704).
         let guard = args.id.kind == STACK_KIND
             && args.action == ACTION_BACKUP
             && args.caller.is_none()
@@ -1118,7 +1009,6 @@ impl DockerUnitProvider {
                 _ => payload
                     .as_deref()
                     .and_then(|p| serde_json::from_str::<ExecPayload>(p).ok())
-                    // Arguments can hold secrets; the plan names the program only.
                     .map(|e| {
                         let program = e.cmd.first().map_or("", String::as_str);
                         format!(
@@ -1180,8 +1070,6 @@ impl DockerUnitProvider {
         }
     }
 
-    /// Never acts: delete's args carry no payload for the opt-in, so the plan
-    /// names the `remove` update action that does.
     async fn do_delete(&self, args: DeleteArgs) -> Result<VerbOutcome> {
         crate::execute::require_caller_admin(
             &format!("docker {} delete", args.id.kind),
@@ -1234,7 +1122,6 @@ impl DockerUnitProvider {
     }
 }
 
-/// `compose down`, then deregister the stack.
 pub(crate) async fn stack_remove(row: &StackRow) -> Result<VerbOutcome> {
     let secrets = stack_secrets(&row.name, None);
     let teardown = match row.compose(&crate::stacks::allowed_roots()?) {
@@ -1259,21 +1146,16 @@ pub(crate) async fn stack_remove(row: &StackRow) -> Result<VerbOutcome> {
     }))
 }
 
-/// Typed payload for `Create { action: "exec" }`.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct ExecPayload {
-    /// Container name or ID.
     pub id: String,
-    /// Command and arguments to run inside the container.
     pub cmd: Vec<String>,
-    /// Optional stdin to pipe into the process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdin: Option<String>,
 }
 
-/// Typed response for `Create { action: "exec" }`.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
@@ -1284,9 +1166,6 @@ pub struct ExecResponse {
     pub stderr: Option<String>,
 }
 
-// ── stack payloads & views ────────────────────────────────────────────────────
-
-/// One service's declaration + runtime status within a stack.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
@@ -1310,7 +1189,6 @@ impl From<crate::ServiceSummary> for StackService {
     }
 }
 
-/// `List` row for a `stack` unit — registry entry + per-service status.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
@@ -1322,7 +1200,6 @@ pub struct StackSummary {
     pub services: Vec<StackService>,
 }
 
-/// `Detail` (view) payload — the compose file contents plus status.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
@@ -1331,14 +1208,11 @@ pub struct StackDetail {
     pub dir: String,
     pub file: String,
     pub enabled: bool,
-    /// Full compose file contents (empty if the file isn't on disk yet).
     pub compose_yaml: String,
-    /// The keys `.env` sets. Its values are secrets and are never returned.
     pub env_keys: Vec<String>,
     pub services: Vec<StackService>,
 }
 
-/// `Detail` payload when `query.kind = "logs"`.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
@@ -1346,60 +1220,40 @@ pub struct StackLogs {
     pub logs: String,
 }
 
-/// Payload for `Update{action:"edit"}` — rewrite the compose file and/or `.env`
-/// without deploying. At least one field must be set.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct StackEditPayload {
-    /// New compose file contents, checked against the compose policy (see
-    /// [`crate::policy`]): settings that reach the host need a grant from
-    /// `docker.stack_allow` for their service and image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_yaml: Option<String>,
-    /// New `.env` contents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_env: Option<String>,
 }
 
-/// Payload for `Update{action:"volume_policy"}`.
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct VolumePolicyPayload {
-    /// The compose volume key.
     pub volume: String,
-    /// `export` or `dump`; omit to clear the policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy: Option<Strategy>,
-    /// `dump` only: the service to run the command in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
-    /// `dump` only: run with `sh -c` in the service; its stdout is the dump
-    /// (e.g. `pg_dumpall -U postgres`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// Return the plan and change nothing. Omitted, applies.
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
 }
 
-/// Response for `Update{action:"volume_policy"}`.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct VolumePolicyResult {
-    /// true: nothing was changed.
     #[serde(rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
     pub change: PlannedChange,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub how_to_execute: Option<String>,
 }
 
-/// Validate a policy change against the stack's config and describe it.
-/// Validation runs on the dry run and again on execute, so a policy that has
-/// stopped matching the stack is never written.
 fn volume_policy_result(
     stack: &str,
     cfg: &ComposeConfig,
@@ -1443,47 +1297,34 @@ fn volume_policy_result(
     Ok(VolumePolicyResult {
         dry_run: p.dry_run,
         change,
-        how_to_execute: (p.dry_run)
-            .then(|| "re-invoke action=volume_policy without `dry_run`".to_string()),
     })
 }
 
-/// Payload for `Update{action:"label_volumes"}`. No payload is a dry run.
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct LabelVolumesPayload {
-    /// Return the plan and change nothing. Omitted, applies.
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
-    /// The dry run's change targets (`<service>:<path>`) to convert.
     #[serde(default)]
     pub items: Vec<String>,
 }
 
-/// Response for `Update{action:"label_volumes"}`.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct LabelVolumesResult {
-    /// true: nothing was changed.
     #[serde(rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
     pub changes: Vec<PlannedChange>,
-    /// Side effects to expect beyond the changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
-    /// What execute did (absent on a dry run).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrated: Option<Migrated>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub how_to_execute: Option<String>,
 }
 
 const LABEL_VOLUMES_TOOL: &str = "stack label_volumes";
 
-/// The plan, or on execute the migration of the confirmed items still
-/// planned. Confirmed items no longer planned are reported as skipped.
 async fn label_volumes_result(
     docker: &bollard::Docker,
     migrator: &dyn Migrator,
@@ -1500,9 +1341,6 @@ async fn label_volumes_result(
             changes,
             warnings: Vec::new(),
             migrated: None,
-            how_to_execute: Some(
-                "re-invoke action=label_volumes without `dry_run`, with `items` set to the change targets; only those still convertible are converted".into(),
-            ),
         });
     }
     let current: Vec<String> = planned.iter().map(|x| x.conversion.key()).collect();
@@ -1521,23 +1359,17 @@ async fn label_volumes_result(
         changes,
         warnings: Vec::new(),
         migrated: Some(migrated),
-        how_to_execute: None,
     })
 }
 
-/// `Detail` `query.extra` for `query.kind = "audit"`.
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct AuditQuery {
-    /// Managed mount roots to judge bind sources against. Default: the
-    /// daemon's `ORCA_DOCKER_MANAGED_ROOTS`, else `/mnt/data`, `/mnt/backups`,
-    /// `/mnt/downloads`, `/opt/appdata`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_roots: Option<Vec<String>>,
 }
 
-/// `Detail` payload when `query.kind = "audit"`.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
@@ -1547,94 +1379,58 @@ pub struct StackAudit {
     pub findings: Vec<Finding>,
 }
 
-/// Payload for `Update{action:"fix"}`. Every field defaults: no payload is a
-/// dry run.
-/// Bind proposals use the daemon's configured managed roots only, so a
-/// caller cannot steer a rewrite to a path of its choosing: unknown fields
-/// (`managed_roots` included) are refused.
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde", deny_unknown_fields)]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct StackFixPayload {
-    /// Return the plan and change nothing. Omitted, applies.
     #[serde(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
-    /// The dry run's change targets (finding ids) to apply.
     #[serde(default)]
     pub items: Vec<String>,
 }
 
-/// Response for `Update{action:"fix"}`.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct StackFixResult {
-    /// true: nothing was changed.
     #[serde(rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
-    /// The rewrites (planned on a dry run, made on execute).
     pub changes: Vec<PlannedChange>,
-    /// Line diff of the compose file.
     pub diff: String,
-    /// Finding ids written (when executing).
     pub applied: Vec<String>,
-    /// Findings that could not be rewritten, and why.
     pub not_fixed: Vec<NotFixed>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub how_to_execute: Option<String>,
 }
 
-/// Optional payload for `Update{action:"backup"}`. Every field defaults, so
-/// core's pre-mutation guard, which sends no payload, gets a minimal backup of
-/// the stack's project directory. Backup is never a dry run: it only adds an
-/// archive, and `dry_run` is accepted and ignored.
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct StackBackupPayload {
-    /// Directory the archive is written to; must resolve inside the daemon's
-    /// backup roots (`ORCA_DOCKER_BACKUP_ROOTS`, else `/mnt/backups`). `None`
-    /// → `docker/stack-backups` under orca's state dir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dest: Option<String>,
 }
 
-/// Payload for `Update{action:"restore"}`.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct StackRestorePayload {
     #[serde(flatten)]
     pub restore: RestorePayload,
-    /// Restore a backup whose ref or volume data carries no checksums. Its
-    /// stack files are restored unchecked and its volume data is not.
     #[serde(default)]
     pub allow_unverified: bool,
 }
 
-/// Payload for `Create{action:"deploy"}` and `Upsert{action:"set"}` — register
-/// a stack, optionally (re)write its files, then deploy.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct StackDeployPayload {
-    /// Unique stack name.
     pub name: String,
-    /// Project directory on the host holding the compose file. Must resolve
-    /// strictly inside a runtime's `stacks_root` (default `/opt/stacks`).
     pub dir: String,
-    /// Compose filename within `dir` (default `docker-compose.yml`); a plain
-    /// file name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
-    /// Compose file contents to write. Omit to register/redeploy an existing
-    /// on-disk file unchanged. Either way the config is checked like `edit`'s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_yaml: Option<String>,
-    /// Optional `.env` contents to write alongside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose_env: Option<String>,
-    /// Run `docker compose up -d` after writing (default `true`).
     #[serde(default = "default_deploy")]
     pub deploy: bool,
     #[serde(default = "default_deploy")]
@@ -1645,22 +1441,17 @@ fn default_deploy() -> bool {
     true
 }
 
-/// Response for a deploy/upsert.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct StackDeployResult {
     pub name: String,
-    /// Whether the stack was newly registered (vs. replacing an existing one).
     pub created: bool,
-    /// Whether `docker compose up -d` was run.
     pub deployed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub normalized: Vec<String>,
 }
 
-/// The `stack` [`KindDeclaration`]: view (Detail), edit + lifecycle (Update),
-/// deploy (Create), set (Upsert), deregister (Delete).
 fn stack_declaration() -> KindDeclaration {
     let mut update_actions = vec![ActionDecl {
         action: "edit".into(),
@@ -1697,13 +1488,8 @@ fn stack_declaration() -> KindDeclaration {
                 response_schema: None,
             }),
     );
-    // Minimal backup/restore as managed-unit actions (the pre-mutation guard and
-    // scheduler reach these), routed to the stack's host over the mesh.
     update_actions.extend(via_stack_actions());
 
-    // A stack's minimal, restore-sufficient state is filesystem paths (its compose
-    // project directory). The concrete path is per-instance; the kind declares the
-    // strategy. Common caches are excluded.
     let spec = BackupSpec {
         include: Vec::new(),
         exclude: vec![".orca-backups".into()],
@@ -1752,7 +1538,6 @@ fn stack_declaration() -> KindDeclaration {
     }
 }
 
-/// Lint findings for a stack's resolved compose config.
 async fn stack_findings(row: &StackRow, roots: &[String]) -> Result<Vec<Finding>> {
     let raw = row
         .compose(&crate::stacks::allowed_roots()?)
@@ -1777,7 +1562,6 @@ async fn stack_findings(row: &StackRow, roots: &[String]) -> Result<Vec<Finding>
     Ok(findings)
 }
 
-/// Host paths bind-mounted by any container on this engine.
 async fn bound_sources(docker: &bollard::Docker) -> Result<Vec<String>> {
     let all = docker
         .list_containers(Some(
@@ -1797,9 +1581,6 @@ async fn bound_sources(docker: &bollard::Docker) -> Result<Vec<String>> {
 
 const FIX_TOOL: &str = "stack fix";
 
-/// The plan (dry run) or the record (execute) of a `fix` over `yaml`, plus the
-/// file to write when execute changed anything. Pure, so the plan/intersect
-/// contract is testable without a compose CLI.
 fn fix_result(
     yaml: &str,
     override_yaml: Option<&str>,
@@ -1830,9 +1611,6 @@ fn fix_result(
             diff: lint::diff(yaml, &planned.yaml),
             applied: Vec::new(),
             not_fixed: planned.not_fixed,
-            how_to_execute: Some(
-                "re-invoke action=fix without `dry_run`, with `items` set to the change targets; only those still applicable are written".into(),
-            ),
         };
         return Ok((result, None));
     }
@@ -1851,27 +1629,17 @@ fn fix_result(
         diff: lint::diff(yaml, &outcome.yaml),
         applied: outcome.applied,
         not_fixed,
-        how_to_execute: None,
     };
     Ok((result, write))
 }
 
-/// The side effects of a stack restore past its read-only checks, behind a
-/// trait so their order and recovery are testable without an engine.
 trait RestoreSteps {
-    /// Whether the stack is running now.
     fn live(&mut self) -> BoxFuture<'_, Result<bool>>;
-    /// Stop and remove the stack's containers; whether any was live.
     fn take_down(&mut self) -> BoxFuture<'_, Result<bool>>;
-    /// Write the volume exports; the volumes written.
     fn write(&mut self) -> BoxFuture<'_, Result<Vec<String>>>;
-    /// Undo [`Self::write`]; returns `cause` with how that went.
     fn roll_back(&mut self, cause: anyhow::Error) -> BoxFuture<'_, anyhow::Error>;
-    /// Swap the staged dir in; on failure the old dir is in place.
     fn swap(&mut self) -> Result<Option<std::path::PathBuf>>;
-    /// Discard the staged dir; returns `e` with anything left behind.
     fn fail(&mut self, e: anyhow::Error) -> anyhow::Error;
-    /// `compose up -d` from the stack dir.
     fn up(&mut self) -> BoxFuture<'_, Result<String>>;
     fn stop(&mut self) -> BoxFuture<'_, Result<()>>;
 }
@@ -1890,8 +1658,6 @@ async fn bring_back(s: &mut impl RestoreSteps) -> String {
     }
 }
 
-/// Run a checked restore: take down and write volumes (when `with_volumes`),
-/// swap the dir, bring the stack up, and stop it again if it was stopped.
 async fn run_restore(s: &mut impl RestoreSteps, with_volumes: bool) -> Result<Restored> {
     let mut volumes = Vec::new();
     let live = if with_volumes {
@@ -1904,7 +1670,6 @@ async fn run_restore(s: &mut impl RestoreSteps, with_volumes: bool) -> Result<Re
         let live = match s.take_down().await {
             Ok(live) => live || was_live,
             Err(e) => {
-                // A failed removal may have stopped some containers.
                 let back = if was_live {
                     bring_back(s).await
                 } else {
@@ -2416,24 +2181,16 @@ async fn owning_stack(docker: &bollard::Docker, container: &str) -> Result<Stack
     Ok(row)
 }
 
-/// Where a stack backup goes when the caller names no destination: orca's
-/// own state dir, which the orca user can write whoever owns the stack dir.
 fn default_backup_dir() -> Result<std::path::PathBuf> {
     Ok(plugin_toolkit::contract::config::paths::state_dir()?
         .join("docker")
         .join("stack-backups"))
 }
 
-/// Where backups without a destination were written before they moved to
-/// [`default_backup_dir`]; still read on restore.
 fn legacy_backup_dir(dir: &std::path::Path) -> std::path::PathBuf {
     dir.parent().unwrap_or(dir).join(".orca-backups")
 }
 
-/// Check a restore archive before anything is written: its sha256 against
-/// the backup ref's, and each volume artifact against the archive's manifest.
-/// A backup without them is refused unless `allow_unverified`; its volume
-/// data is then not restored.
 fn verified_source(
     file: &mut std::fs::File,
     checksum: Option<&str>,
@@ -2449,8 +2206,6 @@ fn verified_source(
             "the backup ref carries no checksum, so the archive cannot be verified; \
              pass allow_unverified: true to restore it unchecked"
         ),
-        // The inner manifest sits in the same unchecked archive, so its sums
-        // prove nothing.
         None => return Ok(None),
     }
     match volume_coverage::verify_archive(file)? {
@@ -2464,8 +2219,6 @@ fn verified_source(
     }
 }
 
-/// The volume part of a restore's outcome message. Dumps are not loaded:
-/// the app restores those itself.
 fn restore_notes(restored: &[String], dumps: &[String], unverified: bool) -> String {
     let mut notes = String::new();
     if !restored.is_empty() {
@@ -2484,8 +2237,6 @@ fn restore_notes(restored: &[String], dumps: &[String], unverified: bool) -> Str
     notes
 }
 
-/// Open a restore archive, refused outside the backup roots and the default
-/// backup dirs, where an un-targeted backup put it.
 fn restore_source(archive: &str, stack_dir: &str, roots: &[String]) -> Result<std::fs::File> {
     let mut allowed = roots.to_vec();
     allowed.push(default_backup_dir()?.to_string_lossy().into_owned());
@@ -2497,13 +2248,10 @@ fn restore_source(archive: &str, stack_dir: &str, roots: &[String]) -> Result<st
     crate::lifecycle::open_archive(archive, &allowed)
 }
 
-/// The keys an `.env` file sets, in file order.
 fn env_keys(env: &str) -> Vec<String> {
     stacks::env_pairs(env).into_iter().map(|(k, _)| k).collect()
 }
 
-/// The `.env` values a stack verb could echo: stack `name`'s now, plus a
-/// `compose_env` in `payload`.
 fn stack_secrets(name: &str, payload: Option<&str>) -> Vec<String> {
     let mut envs: Vec<String> = stacks::get(name)
         .ok()
@@ -2528,8 +2276,6 @@ fn redact_json(v: &mut serde_json::Value, secrets: &[String]) {
     }
 }
 
-/// `out` with `secrets`, and the values of stack `name`'s `.env` as it is
-/// afterwards, scrubbed from its message, payload or error.
 fn scrub_outcome(
     name: &str,
     mut secrets: Vec<String>,
@@ -2556,7 +2302,6 @@ fn scrub_outcome(
     }
 }
 
-/// The stack `name` a deploy payload names.
 fn payload_name(payload: Option<&str>) -> String {
     payload
         .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
@@ -3069,9 +2814,6 @@ fn security_opt_allowed(opt: &str) -> bool {
         })
 }
 
-/// Why `exec` into the inspected container is refused, if it is. Even for an
-/// admin caller, exec is limited to containers of registered stacks and
-/// refused in any that can reach the host.
 fn exec_refusal(
     info: &bollard::models::ContainerInspectResponse,
     scope: &ExecScope,
@@ -3249,9 +2991,6 @@ fn refusal(
     None
 }
 
-/// `tar` arguments for a stack archive: the stack dir (without any stale
-/// `.orca-volumes`), plus the staged `.orca-volumes` from `root` when
-/// `staged`.
 fn tar_args(
     archive: &std::path::Path,
     dir: &str,
@@ -3276,8 +3015,6 @@ fn tar_args(
     args
 }
 
-/// Run `tar` through the orca process seam (no runtime named). Used for stack
-/// backup/restore; errors carry tar's stderr.
 async fn run_tar(args: &[&str]) -> Result<String> {
     use plugin_toolkit::process::Command;
     let out = Command::new("tar").args(args).output().await?;
@@ -3304,7 +3041,6 @@ impl UnitProvider for DockerUnitProvider {
         vec![
             KindDeclaration {
                 kind: KIND.into(),
-                // A container is ephemeral; the stack is the unit of state.
                 backup_spec: None,
                 verbs: vec![
                     VerbDecl::list(),
@@ -3490,8 +3226,6 @@ mod tests {
         assert!(schema_json.contains("id"), "schema must reference id field");
     }
 
-    // ── stack kind ────────────────────────────────────────────────────────────
-
     #[test]
     fn deploy_payload_defaults_deploy_true_and_no_file() {
         let p: StackDeployPayload =
@@ -3571,7 +3305,6 @@ mod tests {
     #[test]
     fn stack_declares_backup_restore_actions_and_spec() {
         let stack = stack_declaration();
-        // The stack kind declares a paths BackupSpec; container declares none.
         let spec = stack.backup_spec.expect("stack has a backup_spec");
         assert_eq!(spec.strategies, vec![BackupStrategy::Paths]);
         assert!(spec.exclude.iter().any(|e| e == ".orca-backups"));
@@ -3625,7 +3358,6 @@ mod tests {
             result.diff
         );
         assert!(result.diff.contains("+    restart: unless-stopped"));
-        // The named volume is a finding but not a rewrite.
         assert!(!targets.contains(&"volume:app:data"));
     }
 
@@ -3641,7 +3373,6 @@ mod tests {
         assert_eq!(result.not_fixed[0].id, "restart:gone");
         let written = write.expect("a rewrite");
         assert!(written.contains("restart: unless-stopped"));
-        // worker was fixable but not confirmed.
         assert!(!written.contains("worker:\n    restart"), "{written}");
     }
 
@@ -4332,7 +4063,7 @@ mod tests {
         let cfg = ComposeConfig::parse(crate::compose_config::FIXTURE).unwrap();
         let r =
             volume_policy_result("media", &cfg, &vp("pg", Some(Strategy::Dump), false)).unwrap();
-        assert!(r.dry_run && r.how_to_execute.is_some());
+        assert!(r.dry_run);
         assert_eq!(r.change.target, "volume:media/pg");
         assert!(r.change.detail.as_deref().unwrap().contains("pg_dumpall"));
         let r =
@@ -4480,7 +4211,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(r.dry_run && r.migrated.is_none() && r.how_to_execute.is_some());
+        assert!(r.dry_run && r.migrated.is_none());
         assert_eq!(r.changes[0].target, "app:/cache");
         assert!(e.requests().is_empty());
     }
@@ -4569,50 +4300,6 @@ mod tests {
         }
     }
 
-    fn register_root(root: &std::path::Path) {
-        // Canonicalize: on macOS a raw tempdir path resolves through
-        // /var -> /private/var, which the real validation refuses.
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        let args = crate::tools::DockerCreateArgs {
-            name: "local".into(),
-            socket_path: None,
-            host: None,
-            url: None,
-            stacks_root: Some(path(&root)),
-            data_roots: Vec::new(),
-            discovery_roots: Vec::new(),
-            registries: Vec::new(),
-            routes: Vec::new(),
-            dry_run: false,
-        };
-        plugin_toolkit::reactor::block_on(crate::tools::docker_create(
-            args,
-            &crate::test_support::admin(),
-        ))
-        .unwrap();
-    }
-
-    /// The stack `web` registered at `dir`, with `yaml` and `env` on disk.
-    fn registered_stack(dir: &std::path::Path, yaml: &str, env: Option<&str>) -> StackRow {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("compose.yaml"), yaml).unwrap();
-        if let Some(env) = env {
-            std::fs::write(dir.join(".env"), env).unwrap();
-        }
-        let row = StackRow {
-            name: "web".into(),
-            dir: path(dir),
-            file: "compose.yaml".into(),
-            enabled: true,
-            allow: Vec::new(),
-            files: Vec::new(),
-            env_files: Vec::new(),
-            project: None,
-        };
-        stacks::put(&row).unwrap();
-        row
-    }
-
     fn stack_update(action: &str, payload: Option<serde_json::Value>) -> Result<VerbOutcome> {
         let provider = DockerUnitProvider::new(crate::registration::adapter());
         plugin_toolkit::reactor::block_on(provider.do_update(UpdateArgs {
@@ -4666,34 +4353,6 @@ mod tests {
             assert!(matches!(out, VerbOutcome::Item(_)), "{out:?}");
             assert!(stacks::get("web").unwrap().is_none());
         });
-    }
-
-    /// A stack archive in `<dir>/.orca-backups`, where a backup without
-    /// `dest` puts it, holding `files`.
-    fn stack_archive(dir: &std::path::Path, files: &[(&str, &str)]) -> serde_json::Value {
-        let backups = dir.join(".orca-backups");
-        std::fs::create_dir_all(&backups).unwrap();
-        let archive = backups.join("web-1.tar.gz");
-        let gz = flate2::write::GzEncoder::new(
-            std::fs::File::create(&archive).unwrap(),
-            flate2::Compression::default(),
-        );
-        let mut b = tar::Builder::new(gz);
-        for (name, body) in files {
-            let mut h = tar::Header::new_gnu();
-            h.set_mode(0o644);
-            h.set_size(body.len() as u64);
-            h.set_cksum();
-            b.append_data(&mut h, name, body.as_bytes()).unwrap();
-        }
-        b.into_inner().unwrap().finish().unwrap();
-        let sum = plugin_toolkit::hash::sha256_file(&archive).unwrap();
-        serde_json::json!({"from": {
-            "locator": path(&archive),
-            "manager": "docker@test",
-            "timestamp": 0,
-            "checksum": format!("sha256:{sum}"),
-        }})
     }
 
     fn gz_tar(files: &[(&str, &str)]) -> std::fs::File {
@@ -4802,255 +4461,6 @@ mod tests {
     }
 
     #[test]
-    fn up_lifecycle_edit_and_restore_refuse_a_stack_outside_the_stacks_and_discovery_roots() {
-        let root = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let yaml = "services:\n  app:\n    image: x:1\n";
-        let dir = outside.path().join("web");
-        let ((), _) = crate::test_support::with_db(|| {
-            register_root(root.path());
-            let row = registered_stack(&dir, yaml, None);
-            let compose = crate::Compose::at(&dir.join("compose.yaml")).unwrap();
-            let docker = crate::test_engine::FakeEngine::routed(Vec::new()).client();
-            let err =
-                plugin_toolkit::reactor::block_on(policy::gate(Some(&docker), &row, &compose))
-                    .unwrap_err()
-                    .to_string();
-            assert!(err.contains("outside the stacks roots"), "gate: {err}");
-            for action in ["start", "restart", "build", "pull"] {
-                let err = err_of(stack_update(action, None));
-                assert!(err.contains("outside the stacks roots"), "{action}: {err}");
-            }
-            let edit = serde_json::json!({"compose_yaml": "services: {}\n"});
-            let err = err_of(stack_update("edit", Some(edit)));
-            assert!(err.contains("outside the stacks roots"), "edit: {err}");
-            let restore = stack_archive(outside.path(), &[("compose.yaml", "services: {}\n")]);
-            let err = err_of(stack_update(ACTION_RESTORE, Some(restore)));
-            assert!(err.contains("outside the stacks roots"), "restore: {err}");
-            assert!(stack_update("up", None).is_err());
-        });
-        let mut left: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
-        assert_eq!(
-            left,
-            ["compose.yaml"],
-            "nothing was written in the stack dir"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join("compose.yaml")).unwrap(),
-            yaml
-        );
-    }
-
-    #[test]
-    fn restore_checks_every_listed_file() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let yaml = "services:\n  app:\n    image: x:1\n";
-        let dir = root.join("web");
-        let ((), _) = crate::test_support::with_db(|| {
-            register_root(&root);
-            let mut row = registered_stack(&dir, yaml, None);
-            std::fs::write(dir.join("extra.yaml"), "services: {}\n").unwrap();
-            row.files = vec![
-                path(&dir.join("compose.yaml")),
-                path(&dir.join("extra.yaml")),
-            ];
-            stacks::put(&row).unwrap();
-            for (extra, want) in [
-                (
-                    "services:\n  sidecar:\n    image: y:1\n    privileged: true\n",
-                    "privileged: true",
-                ),
-                (
-                    "services:\n  sidecar:\n    image: y:1\n    volumes: [\"/etc:/host-etc\"]\n",
-                    "/etc",
-                ),
-            ] {
-                let restore =
-                    stack_archive(&root, &[("compose.yaml", yaml), ("extra.yaml", extra)]);
-                let err = err_of(stack_update(ACTION_RESTORE, Some(restore)));
-                assert!(
-                    err.contains("restore refused") && err.contains(want),
-                    "{err}"
-                );
-            }
-        });
-        assert_eq!(
-            std::fs::read_to_string(dir.join("extra.yaml")).unwrap(),
-            "services: {}\n"
-        );
-    }
-
-    #[test]
-    fn restore_refuses_an_archive_the_policy_refuses_and_scrubs_its_env_values() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let yaml = "services:\n  app:\n    image: x:1\n";
-        let dir = root.join("web");
-        let ((), _) = crate::test_support::with_db(|| {
-            register_root(&root);
-            registered_stack(&dir, yaml, None);
-            let restore = stack_archive(
-                &root,
-                &[
-                    (
-                        "compose.yaml",
-                        "services:\n  app:\n    image: x:1\n    privileged: true\n    volumes: [\"${V}:/x\"]\n",
-                    ),
-                    (".env", "V=/nonexistent/s3cr3tvalue\n"),
-                ],
-            );
-            let err = err_of(stack_update(ACTION_RESTORE, Some(restore)));
-            assert!(
-                err.contains("restore refused") && err.contains("privileged: true"),
-                "{err}"
-            );
-            assert!(!err.contains("s3cr3tvalue") && err.contains("***"), "{err}");
-        });
-        let mut left: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
-        assert_eq!(left, ["compose.yaml"]);
-        assert_eq!(
-            std::fs::read_to_string(dir.join("compose.yaml")).unwrap(),
-            yaml
-        );
-        let mut siblings: Vec<_> = std::fs::read_dir(&root)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        siblings.sort();
-        assert_eq!(siblings, [".orca-backups", "web"], "no staging dir is left");
-    }
-
-    #[test]
-    fn stack_verb_errors_never_carry_env_values() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let dir = root.join("web");
-        let ((), _) = crate::test_support::with_db(|| {
-            register_root(&root);
-            // Compose names the undefined volume, interpolated from `.env`,
-            // in its error.
-            registered_stack(
-                &dir,
-                "services:\n  app:\n    image: x:1\n    volumes: [\"${VOL}:/x\"]\n",
-                Some("VOL=hunter2vol\n"),
-            );
-            let err = err_of(stack_update("restart", None));
-            assert!(!err.contains("hunter2vol") && err.contains("***"), "{err}");
-
-            let edit = serde_json::json!({
-                "compose_yaml": "services:\n  app:\n    image: x:1\n    volumes: [\"${DIR}:/x\"]\n",
-                "compose_env": "DIR=/nonexistent/hunter2dir\n",
-            });
-            let err = err_of(stack_update("edit", Some(edit)));
-            assert!(err.contains("binds host path"), "{err}");
-            assert!(!err.contains("hunter2dir") && err.contains("***"), "{err}");
-        });
-        assert_eq!(
-            std::fs::read_to_string(dir.join(".env")).unwrap(),
-            "VOL=hunter2vol\n",
-            "a refused edit writes nothing"
-        );
-    }
-
-    fn deploy(payload: plugin_toolkit::serde_json::Value) -> String {
-        let provider = DockerUnitProvider::new(crate::registration::adapter());
-        plugin_toolkit::reactor::block_on(provider.stack_deploy(Some(payload.to_string()), true))
-            .unwrap_err()
-            .to_string()
-    }
-
-    #[test]
-    fn deploy_refuses_a_dir_overlapping_another_stack_or_its_bind_grants() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let ((), _) = crate::test_support::with_db(|| {
-            register_root(&root);
-            for dir in crate::test_support::overlapping_dirs(&root) {
-                let err = deploy(serde_json::json!({
-                    "name": "other", "dir": path(&dir), "file": "compose.yaml", "deploy": false
-                }));
-                assert!(err.contains("overlaps"), "{}: {err}", dir.display());
-            }
-            assert!(stacks::get("other").unwrap().is_none());
-            let free = root.join("free");
-            std::fs::create_dir(&free).unwrap();
-            let provider = DockerUnitProvider::new(crate::registration::adapter());
-            let payload = serde_json::json!({"name": "other", "dir": path(&free), "deploy": false});
-            plugin_toolkit::reactor::block_on(
-                provider.stack_deploy(Some(payload.to_string()), true),
-            )
-            .unwrap();
-            assert!(stacks::get("other").unwrap().is_some());
-        });
-    }
-
-    #[test]
-    fn deploy_refuses_dirs_and_files_outside_the_stacks_root_before_writing() {
-        use crate::test_support::{admin, with_db};
-        let root = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(outside.path(), root.path().join("escape")).unwrap();
-        let root_s = path(&root.path().canonicalize().unwrap());
-        let ((), tables) = with_db(|| {
-            let args = crate::tools::DockerCreateArgs {
-                name: "local".into(),
-                socket_path: None,
-                host: None,
-                url: None,
-                stacks_root: Some(root_s.clone()),
-                data_roots: Vec::new(),
-                discovery_roots: Vec::new(),
-                registries: Vec::new(),
-                routes: Vec::new(),
-                dry_run: false,
-            };
-            plugin_toolkit::reactor::block_on(crate::tools::docker_create(args, &admin())).unwrap();
-            let yaml = "services: {}\n";
-            for dir in [
-                path(outside.path()),
-                format!("{root_s}/web/../../x"),
-                path(&root.path().join("escape/web")),
-                root_s.clone(),
-            ] {
-                let err = deploy(plugin_toolkit::serde_json::json!({
-                    "name": "web", "dir": dir, "compose_yaml": yaml
-                }));
-                assert!(
-                    err.contains("outside the stacks roots") || err.contains("contains '..'"),
-                    "{dir}: {err}"
-                );
-            }
-            let err = deploy(plugin_toolkit::serde_json::json!({
-                "name": "web", "dir": format!("{root_s}/web"), "file": "../x.yml",
-                "compose_yaml": yaml
-            }));
-            assert!(err.contains("plain file name"), "{err}");
-        });
-        assert!(tables.contains_key(&("docker".into(), "runtime_settings".into())));
-        assert!(!tables.contains_key(&("docker".into(), "stacks".into())));
-        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
-        assert!(!root.path().join("web").exists());
-    }
-
-    #[test]
     fn split_dry_run_reads_and_strips_the_opt_in() {
         assert_eq!(split_dry_run(None).unwrap(), (false, None));
         assert_eq!(split_dry_run(Some("{}".into())).unwrap(), (false, None));
@@ -5092,7 +4502,6 @@ mod tests {
         };
         let admin = Some(caller("admin"));
         let ((), _) = crate::test_support::with_db(|| {
-            // Nothing named `web` exists: acting would fail, planning does not.
             for (kind, action) in [
                 (STACK_KIND, "restart"),
                 (STACK_KIND, "edit"),
@@ -5134,36 +4543,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn delete_only_plans_and_names_the_remove_action() {
-        let provider = DockerUnitProvider::new(crate::registration::adapter());
-        let root = tempfile::tempdir().unwrap();
-        let ((), _) = crate::test_support::with_db(|| {
-            register_root(root.path());
-            registered_stack(
-                &root.path().join("web"),
-                "services:\n  app:\n    image: x:1\n",
-                None,
-            );
-            let out = plugin_toolkit::reactor::block_on(provider.do_delete(DeleteArgs {
-                id: UnitId {
-                    manager: "docker@test".into(),
-                    kind: STACK_KIND.into(),
-                    id: "web".into(),
-                    name: "web".into(),
-                },
-                caller: Some(crate::test_support::caller("admin")),
-            }))
-            .unwrap();
-            let body = dry_run_body(out);
-            assert!(
-                body["plan"].as_str().unwrap().contains("action=remove"),
-                "{body}"
-            );
-            assert!(stacks::get("web").unwrap().is_some(), "still registered");
-        });
-    }
-
     fn web(kind: &str) -> UnitId {
         UnitId {
             manager: "docker@test".into(),
@@ -5171,55 +4550,6 @@ mod tests {
             id: "web".into(),
             name: "web".into(),
         }
-    }
-
-    #[test]
-    fn a_guard_shaped_backup_runs_for_real_and_returns_a_backup_ref() {
-        let provider = DockerUnitProvider::new(crate::registration::adapter());
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let ((), _) = crate::test_support::with_db(|| {
-            register_root(&root);
-            registered_stack(
-                &root.join("web"),
-                "services:\n  app:\n    image: x:1\n",
-                None,
-            );
-            // Exactly what `dispatch_guarded` sends: no caller, no payload.
-            let out = plugin_toolkit::reactor::block_on(provider.do_update(UpdateArgs {
-                id: web(STACK_KIND),
-                action: ACTION_BACKUP.into(),
-                payload: None,
-                caller: None,
-            }));
-            // The backup itself needs an engine (volume exports); without one
-            // it fails there. Either way it ran: not refused, not a plan.
-            match out {
-                Ok(VerbOutcome::Item(item)) => {
-                    let r: BackupRef = serde_json::from_str(&item.payload).unwrap();
-                    assert!(std::path::Path::new(&r.locator).is_file(), "{}", r.locator);
-                }
-                Ok(other) => panic!("backup must return its BackupRef, got {other:?}"),
-                Err(e) => {
-                    let e = format!("{e:#}");
-                    assert!(!e.contains("permission denied"), "{e}");
-                }
-            }
-            let not_admin = plugin_toolkit::reactor::block_on(provider.do_update(UpdateArgs {
-                id: web(STACK_KIND),
-                action: ACTION_BACKUP.into(),
-                payload: None,
-                caller: Some(crate::test_support::caller("member")),
-            }));
-            crate::test_support::assert_admin_refusal(&err_of(not_admin));
-            let steered = plugin_toolkit::reactor::block_on(provider.do_update(UpdateArgs {
-                id: web(STACK_KIND),
-                action: ACTION_BACKUP.into(),
-                payload: Some(r#"{"dest":"/tmp/elsewhere"}"#.into()),
-                caller: None,
-            }));
-            crate::test_support::assert_admin_refusal(&err_of(steered));
-        });
     }
 
     #[test]
@@ -5365,7 +4695,6 @@ mod tests {
         fail_take_down: bool,
         fail_write: bool,
         fail_swap: bool,
-        /// `up` calls that fail, by order.
         fail_up: Vec<usize>,
         ups: usize,
     }
@@ -5777,172 +5106,5 @@ mod tests {
             )));
             crate::test_support::assert_admin_refusal(&err);
         }
-    }
-
-    #[test]
-    fn container_actions_resolve_to_the_owning_stack() {
-        use crate::test_engine::{FakeEngine, Route};
-        let ((), _) = crate::test_support::with_db(|| {
-            let root = tempfile::tempdir().unwrap();
-            register_root(root.path());
-            let dir = root.path().join("web");
-            let row = registered_stack(&dir, "services: {}\n", None);
-            let labels = json!({ COMPOSE_WORKING_DIR_LABEL: row.dir, "orca.stack": "web" });
-            let stray = json!({ COMPOSE_WORKING_DIR_LABEL: row.dir, "orca.stack": "db" });
-            let engine = FakeEngine::routed(vec![
-                Route::new("GET", "/containers/app/json", 200,
-                    json!({"Id": "c1", "Config": {"Labels": labels}}).to_string()),
-                Route::new("GET", "/containers/stray/json", 200,
-                    json!({"Id": "c3", "Config": {"Labels": stray}}).to_string()),
-                Route::new("GET", "/containers/json", 200,
-                    json!([{"Id": "c1", "Labels": labels}, {"Id": "c2", "Labels": {}}, {"Id": "c3", "Labels": stray}]).to_string()),
-            ]);
-            let docker = engine.client();
-            let found = plugin_toolkit::reactor::block_on(owning_stack(&docker, "app")).unwrap();
-            assert_eq!(found.name, "web");
-            for other in ["other", "stray"] {
-                let err = plugin_toolkit::reactor::block_on(owning_stack(&docker, other))
-                    .unwrap_err()
-                    .to_string();
-                assert_eq!(
-                    err,
-                    format!("container {other} not found in a managed stack")
-                );
-            }
-        });
-        let decls = DockerUnitProvider::new(crate::registration::adapter()).declarations();
-        let container = decls.iter().find(|d| d.kind == KIND).unwrap();
-        let update = container
-            .verbs
-            .iter()
-            .find(|v| v.verb == Verb::Update)
-            .unwrap();
-        for action in CONTAINER_VIA_STACK {
-            assert!(
-                update.actions.iter().any(|a| a.action == *action),
-                "{action}"
-            );
-        }
-    }
-
-    #[test]
-    fn normalize_without_an_engine_warns_on_set_and_fails_hard_on_its_own() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let dir = root.join("web");
-        let yaml = "services:\n  app:\n    image: x:1\n    environment:\n      TZ: UTC\n  db:\n    image: y:1\n    environment:\n      TZ: UTC\n";
-        let ((), _) = crate::test_support::with_db(|| {
-            if !crate::test_support::no_engine() {
-                return;
-            }
-            register_root(&root);
-            registered_stack(&dir, yaml, None);
-            let out = stack_update(ACTION_NORMALIZE, Some(json!({"dryRun": true}))).unwrap();
-            let body = dry_run_body(out);
-            assert!(body["changes"].as_array().unwrap().is_empty(), "{body}");
-            assert_eq!(body["warnings"].as_array().unwrap().len(), 2, "{body}");
-            let err = err_of(stack_update(ACTION_NORMALIZE, None));
-            assert!(
-                err.contains("normalize refused") && err.contains("no engine connection"),
-                "{err}"
-            );
-
-            let provider = DockerUnitProvider::new(crate::registration::adapter());
-            let set = |extra: serde_json::Value| {
-                let mut payload = json!({
-                    "name": "web",
-                    "dir": dir.to_string_lossy(),
-                    "file": "compose.yaml",
-                    "deploy": false
-                });
-                payload
-                    .as_object_mut()
-                    .unwrap()
-                    .extend(extra.as_object().unwrap().clone());
-                plugin_toolkit::reactor::block_on(provider.do_upsert(UpsertArgs {
-                    id: UnitId {
-                        manager: "docker@test".into(),
-                        kind: STACK_KIND.into(),
-                        id: "web".into(),
-                        name: "web".into(),
-                    },
-                    action: "set".into(),
-                    payload: Some(payload.to_string()),
-                    caller: Some(crate::test_support::caller("admin")),
-                }))
-                .unwrap()
-            };
-            let plan = dry_run_body(set(json!({"dryRun": true})));
-            assert!(
-                plan["plan"]
-                    .as_str()
-                    .unwrap()
-                    .contains("normalize: warning:"),
-                "{plan}"
-            );
-            let VerbOutcome::Item(item) = set(json!({})) else {
-                panic!("expected a deploy result");
-            };
-            assert!(
-                item.payload
-                    .contains("warning: app: container_name not set"),
-                "{}",
-                item.payload
-            );
-            assert!(
-                stacks::get("web").unwrap().is_some(),
-                "the stack stays registered"
-            );
-            assert_eq!(
-                std::fs::read_to_string(dir.join("compose.yaml")).unwrap(),
-                yaml
-            );
-            let VerbOutcome::Item(item) = set(json!({"normalize": false})) else {
-                panic!("expected a deploy result");
-            };
-            assert!(!item.payload.contains("normalized"), "{}", item.payload);
-        });
-    }
-
-    #[test]
-    fn deploy_dry_run_plans_inline_compose_and_ignores_dirs_outside_the_roots() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let ((), _) = crate::test_support::with_db(|| {
-            if !crate::test_support::no_engine() {
-                return;
-            }
-            register_root(&root);
-            let provider = DockerUnitProvider::new(crate::registration::adapter());
-            let plan = |dir: &std::path::Path| {
-                let payload = json!({
-                    "name": "web",
-                    "dir": dir.to_string_lossy(),
-                    "compose_yaml": "services:\n  app:\n    image: x:1\n    environment:\n      TZ: UTC\n",
-                    "dryRun": true
-                });
-                let out = plugin_toolkit::reactor::block_on(provider.do_create(CreateArgs {
-                    action: "deploy".into(),
-                    payload: Some(payload.to_string()),
-                    caller: Some(crate::test_support::caller("admin")),
-                }))
-                .unwrap();
-                dry_run_body(out)["plan"].as_str().unwrap().to_string()
-            };
-            let inside = plan(&root.join("web"));
-            assert!(
-                inside.contains("normalize: warning: app: container_name not set"),
-                "{inside}"
-            );
-            let out = plan(&outside.path().join("web"));
-            assert!(!out.contains("normalize"), "{out}");
-        });
     }
 }

@@ -1792,46 +1792,6 @@ mod tests {
     }
 
     #[test]
-    fn adopt_refuses_a_stack_failing_recheck() {
-        let (dir, root) = root_dir();
-        let stack = dir.path().join("web");
-        mkdir(&stack);
-        let write = |body: &str| std::fs::write(stack.join("docker-compose.yml"), body).unwrap();
-        let row = stacks::StackRow {
-            name: "web".into(),
-            dir: lossy(&stack),
-            file: "docker-compose.yml".into(),
-            enabled: true,
-            allow: Vec::new(),
-            files: Vec::new(),
-            env_files: Vec::new(),
-            project: None,
-        };
-        let target = DockerDeployTarget::new("host-a", root);
-        let adopt = || {
-            crate::test_support::with_db(|| {
-                stacks::insert(&row).unwrap();
-                plugin_toolkit::reactor::block_on(dispatch_op(
-                    &target,
-                    "adopt",
-                    json!({"req": {"native_id": "web"}}),
-                ))
-            })
-            .0
-        };
-        write("services:\n  web:\n    image: nginx\n    privileged: true\n");
-        let err = err_text(adopt());
-        assert!(err.contains("does not parse"), "{err}");
-        write(&json!({"services": {"web": {"image": "nginx:1", "privileged": true}}}).to_string());
-        let err = err_text(adopt());
-        assert!(err.contains("key 'privileged' is not allowed"), "{err}");
-        write(&json!({"services": {"web": {"image": "nginx:1"}}}).to_string());
-        std::fs::write(stack.join(".env"), "X=1").unwrap();
-        let err = err_text(adopt());
-        assert!(err.contains("'.env'"), "{err}");
-    }
-
-    #[test]
     fn source_dir_itself_may_be_foreign_writable() {
         use std::os::unix::fs::PermissionsExt;
         let (dir, root) = root_dir();

@@ -1,7 +1,3 @@
-//! `docker.stack_bindings` and `docker.stack_relocate`: a stack's bind mounts
-//! judged against its dir, and moving the stack dir to another root on the
-//! same host.
-
 use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -15,7 +11,7 @@ use crate::stacks::{self, StackDir, StackRow};
 
 const TOOL: &str = "docker.stack_relocate";
 
-#[orca_struct(rename_all = "camelCase", eq)]
+#[orca::object(rename_all = "camelCase", eq)]
 pub struct StackBinding {
     pub service: String,
     pub source: String,
@@ -24,17 +20,6 @@ pub struct StackBinding {
     pub inside_stack_dir: bool,
 }
 
-#[orca_struct(rename_all = "camelCase", eq)]
-pub struct StackBindings {
-    pub stack: String,
-    pub dir: String,
-    pub bindings: Vec<StackBinding>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-/// Every bind mount of `cfg`, each judged inside or outside any of `dirs`
-/// (one stack dir in its written and resolved forms).
 pub fn classify(cfg: &ComposeConfig, dirs: &[PathBuf]) -> Vec<StackBinding> {
     let mut out = Vec::new();
     for (service, svc) in &cfg.services {
@@ -74,57 +59,14 @@ async fn config_at(dir: &Path, compose: &crate::compose::Compose) -> Result<Comp
     ComposeConfig::parse(&stacks::resolved_config(dir, compose).await?)
 }
 
-pub async fn bindings_of(row: &StackRow) -> Result<Vec<StackBinding>> {
-    let cfg = config_at(Path::new(&row.dir), &user_compose(row)?).await?;
-    Ok(classify(&cfg, &dir_forms(row)))
-}
-
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackBindingsArgs {
-    #[orca(description = "One stack; omitted, every registered stack.")]
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub stack: Option<String>,
 }
 
-#[orca_struct(rename_all = "camelCase", eq)]
-pub struct StackBindingsOutput {
-    pub stacks: Vec<StackBindings>,
-}
-
-#[orca_tool(
-    id = "01a263f2-a825-7be2-9f6c-8e2b4bb37cc2",
-    domain = "docker",
-    verb = "stack_bindings",
-    role = "read",
-    description = "**List each stack's bind mounts** and whether each lies inside the stack's own dir (moves with it) or outside (stays put). Read-only."
-)]
-async fn docker_stack_bindings(
-    args: DockerStackBindingsArgs,
-    _ctx: &ToolCtx,
-) -> Result<StackBindingsOutput> {
-    let rows = match &args.stack {
-        Some(name) => vec![stacks::find_here(name).await?],
-        None => stacks::all_here().await?,
-    };
-    let roots = stacks::allowed_roots()?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (bindings, error) = match bindings_of(&row).await {
-            Ok(b) => (b, None),
-            Err(e) => (Vec::new(), Some(row.redact(&format!("{e:#}"), &roots))),
-        };
-        out.push(StackBindings {
-            dir: row.emitted_dir(&roots).unwrap_or_default(),
-            stack: row.name,
-            bindings,
-            error,
-        });
-    }
-    Ok(StackBindingsOutput { stacks: out })
-}
-
-#[orca_struct(rename_all = "camelCase", eq)]
+#[orca::object(rename_all = "camelCase", eq)]
 pub struct Rewrite {
     pub file: String,
     pub line: usize,
@@ -136,8 +78,6 @@ fn is_path_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-')
 }
 
-/// Byte offsets of `needle` in `line` standing as a whole path or a path
-/// prefix (followed by `/`), not part of a longer name.
 fn occurrences(line: &str, needle: &str) -> Vec<usize> {
     let mut out = Vec::new();
     let mut from = 0;
@@ -154,8 +94,6 @@ fn occurrences(line: &str, needle: &str) -> Vec<usize> {
     out
 }
 
-/// Each line of `text` naming any of `old` as an absolute path, with that
-/// path replaced by `new`.
 pub fn rewrites(file: &str, text: &str, old: &[String], new: &str) -> Vec<Rewrite> {
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
@@ -193,9 +131,6 @@ fn apply_rewrites(text: &str, rewrites: &[Rewrite]) -> String {
     joined
 }
 
-/// Refuse absolute references into the old dir unless they are being
-/// rewritten, and rewrites of a stack whose grants are bound to its
-/// current definitions.
 pub fn check_rewrites(found: &[Rewrite], rewrite: bool, granted: bool) -> Result<()> {
     if found.is_empty() {
         return Ok(());
@@ -228,8 +163,6 @@ pub struct Entry {
     content: String,
 }
 
-/// Every entry below `root` by relative path, symlinks not followed: kind,
-/// mode, owner, and a file's sha256 or a link's target.
 pub fn snapshot(root: &Path) -> Result<BTreeMap<PathBuf, Entry>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![PathBuf::new()];
@@ -289,8 +222,6 @@ fn chown(path: &Path, e: &Entry) -> Result<()> {
         .with_context(|| format!("preserving owner {}:{} of {}", e.uid, e.gid, path.display()))
 }
 
-/// Copy the entries of `snap` from `src` into the fresh dir `dst`, keeping
-/// mode and owner; dirs get theirs after their contents are written.
 pub fn copy_tree(src: &Path, dst: &Path, snap: &BTreeMap<PathBuf, Entry>) -> Result<()> {
     let root = std::fs::symlink_metadata(src)?;
     std::fs::create_dir(dst).with_context(|| format!("creating {}", dst.display()))?;
@@ -325,8 +256,6 @@ pub fn copy_tree(src: &Path, dst: &Path, snap: &BTreeMap<PathBuf, Entry>) -> Res
     Ok(())
 }
 
-/// The copy at `dst` matches `snap` entry for entry: same paths, kinds,
-/// modes, owners, sizes and sha256s.
 pub fn verify(dst: &Path, snap: &BTreeMap<PathBuf, Entry>) -> Result<()> {
     let copy = snapshot(dst)?;
     if copy.len() != snap.len() {
@@ -350,38 +279,36 @@ pub fn verify(dst: &Path, snap: &BTreeMap<PathBuf, Entry>) -> Result<()> {
     Ok(())
 }
 
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackRelocateArgs {
     #[arg(long)]
     pub stack: String,
-    #[orca(
-        description = "Absolute stacks root to move the stack under; it lands at `<newRoot>/<stack>`."
-    )]
+
     #[arg(long)]
-    #[serde(rename = "newRoot", alias = "new_root")]
+    #[orca(rename = "newRoot", alias = "new_root")]
     pub new_root: String,
-    #[orca(description = "Repoint absolute paths into the old stack dir at the new one.")]
+
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub rewrite: bool,
-    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
+
     #[arg(long)]
-    #[serde(default, rename = "dryRun", alias = "dry_run")]
+    #[orca(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
 }
 
-#[orca_struct(rename_all = "camelCase", eq, default)]
+#[orca::object(rename_all = "camelCase", eq, default)]
 pub struct RelocateOutput {
     pub executed: bool,
     pub stack: String,
-    #[orca(description = "Kept after the move; delete it once the stack is confirmed healthy.")]
+
     pub old_dir: String,
     pub new_dir: String,
     pub bindings: Vec<StackBinding>,
     pub rewrites: Vec<Rewrite>,
     pub file_count: u64,
     pub bytes: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(default)]
     pub health: Option<StackHealth>,
 }
 
@@ -473,8 +400,6 @@ async fn plan(args: &DockerStackRelocateArgs, adoption: stacks::Adoption) -> Res
     })
 }
 
-/// Copy, verify, rewrite and check the new dir; on any failure the copy is
-/// removed.
 async fn stage(p: &Plan) -> Result<()> {
     let staged = async {
         copy_tree(&p.old_dir, &p.new_dir, &p.snap)?;
@@ -569,7 +494,7 @@ async fn relocate(args: &DockerStackRelocateArgs) -> Result<RelocateOutput> {
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a263f2-a825-7328-93f6-1afe3c91ce32",
     description = "**Move a stack to another root on this host**: takes the stack down, copies its dir (bind data inside it included) to `<newRoot>/<stack>` keeping modes and owners, verifies every file's sha256, repoints the registry, brings it up there and waits for health (re-poll `docker.stack_wait_healthy` while `ready` is false). Absolute paths into the old dir are refused unless `rewrite`. The old dir is kept and returned for later deletion. `dryRun` returns the binds, rewrites, file count and bytes.",
     domain = "docker",

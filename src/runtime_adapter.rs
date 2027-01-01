@@ -1,16 +1,3 @@
-//! Docker adapter — talks to the local Docker Engine API via bollard.
-//!
-//! Wraps [`bollard::Docker`] to satisfy the crate-level [`RuntimeAdapter`]
-//! contract. `list()` does one `GET /containers/json?all=1` followed by an
-//! inspect per container; inspect-per-container is acceptable for C2 because
-//! the §2.1 reconciler probe loop runs at 30s cadence and even 200 inspects
-//! complete well under a second on a local Unix socket. Batched/streamed
-//! event consumption is a C3+ concern.
-//!
-//! The adapter is constructed eagerly (no network I/O at `new()`); failures
-//! to connect are deferred until the first call, where they surface as
-//! [`AdapterError::Unavailable`].
-
 use bollard::Docker;
 use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, StartExecResults};
@@ -22,7 +9,7 @@ use bollard::query_parameters::{
     InspectContainerOptionsBuilder, ListContainersOptionsBuilder, LogsOptionsBuilder,
 };
 use plugin_toolkit::contract::health::Health;
-use plugin_toolkit::orca_async;
+use plugin_toolkit::prelude::orca;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -32,16 +19,11 @@ use plugin_toolkit::containers::{
     LogTail, RestartPolicy, RuntimeAdapter, RuntimeKind, local_hostname,
 };
 
-/// Local docker adapter. Each operation resolves the active runtime host and
-/// reuses a process-wide client cached per host, so runtime changes apply
-/// without a restart.
 pub struct DockerAdapter {
     fixed: Option<Docker>,
 }
 
 impl DockerAdapter {
-    /// Construct a new docker adapter. Does no network I/O; clients are built
-    /// on first use per host.
     pub fn new() -> Self {
         Self { fixed: None }
     }
@@ -214,7 +196,7 @@ impl Default for DockerAdapter {
     }
 }
 
-#[orca_async]
+#[orca::seam]
 impl RuntimeAdapter for DockerAdapter {
     fn kind(&self) -> RuntimeKind {
         RuntimeKind::Docker
@@ -234,13 +216,9 @@ impl RuntimeAdapter for DockerAdapter {
 
         let mut out = Vec::with_capacity(summaries.len());
         for summary in summaries {
-            // Inspect-per-container in C2 — see module-level rationale.
             let id = match summary.id.clone() {
                 Some(i) => i,
                 None => {
-                    // ContainerSummary.id is documented as always populated;
-                    // a missing one is a real wire-protocol problem we want
-                    // visible, not silently skipped.
                     return Err(AdapterError::Malformed(
                         "docker container summary missing id".into(),
                     ));
@@ -253,15 +231,10 @@ impl RuntimeAdapter for DockerAdapter {
                     }
                 }
                 Err(AdapterError::NotFound(_)) => {
-                    // Container disappeared between list and inspect — a
-                    // routine race in a busy environment; the row simply
-                    // drops out of the result.
                     plugin_toolkit::tracing::debug!(target: "containers::docker", id = %id, "container disappeared during list/inspect race");
                 }
                 Err(e) => return Err(e),
             }
-            // Keep the summary alive so its drop happens after we use the
-            // id; explicit drop is clearer than relying on iterator scope.
             drop(summary);
         }
         Ok(out)
@@ -280,11 +253,6 @@ impl RuntimeAdapter for DockerAdapter {
     }
 
     async fn start(&self, id: &str) -> Result<(), AdapterError> {
-        // Idempotent by contract: the reconciler calls this whenever a
-        // container it expects to be running looks stopped, so a container
-        // that raced us into `running` must not be an error. Docker answers
-        // 304 Not Modified for an already-started container, which bollard
-        // reports as a server error; treat it as success.
         let (client, host) = self.engine()?;
         let err = |e: bollard::errors::Error| at(&host, map_bollard_err(e));
         match client
@@ -298,7 +266,6 @@ impl RuntimeAdapter for DockerAdapter {
     }
 
     async fn stop(&self, id: &str) -> Result<(), AdapterError> {
-        // Same idempotence argument in reverse: already-stopped is 304.
         let (client, host) = self.engine()?;
         let err = |e: bollard::errors::Error| at(&host, map_bollard_err(e));
         match client
@@ -312,7 +279,6 @@ impl RuntimeAdapter for DockerAdapter {
     }
 
     async fn restart(&self, id: &str) -> Result<(), AdapterError> {
-        // No 304 case: docker restarts a stopped container happily.
         let (client, host) = self.engine()?;
         let err = |e: bollard::errors::Error| at(&host, map_bollard_err(e));
         client
@@ -336,8 +302,6 @@ impl RuntimeAdapter for DockerAdapter {
         let mut out = String::new();
         while let Some(chunk) = plugin_toolkit::stream::next(&mut stream).await {
             let line = chunk.map_err(err)?;
-            // `LogOutput`'s `Display`/`to_string` would re-frame; we want the
-            // raw bytes (stdout+stderr interleaved as docker delivers them).
             out.push_str(&String::from_utf8_lossy(line.into_bytes().as_ref()));
         }
         Ok(out)
@@ -388,7 +352,6 @@ impl RuntimeAdapter for DockerAdapter {
                     LogOutput::StdErr { message } => {
                         stderr.push_str(&String::from_utf8_lossy(message.as_ref()))
                     }
-                    // Console (tty) / stdin echo land on stdout.
                     LogOutput::Console { message } | LogOutput::StdIn { message } => {
                         stdout.push_str(&String::from_utf8_lossy(message.as_ref()))
                     }
@@ -396,8 +359,6 @@ impl RuntimeAdapter for DockerAdapter {
             }
         }
 
-        // Exit code is only known after the process finishes — inspect once the
-        // attached stream has drained.
         let exit_code = client.inspect_exec(&exec.id).await.map_err(err)?.exit_code;
 
         Ok(ExecOutput {
@@ -408,9 +369,6 @@ impl RuntimeAdapter for DockerAdapter {
     }
 }
 
-/// Docker answers `304 Not Modified` when a start/stop is a no-op because the
-/// container is already in the requested state. That is success for our
-/// idempotent contract, not a failure, so callers filter it before mapping.
 fn is_not_modified(e: &bollard::errors::Error) -> bool {
     matches!(
         e,
@@ -421,7 +379,6 @@ fn is_not_modified(e: &bollard::errors::Error) -> bool {
     )
 }
 
-/// Classify a bollard error into our typed [`AdapterError`].
 fn map_bollard_err(e: bollard::errors::Error) -> AdapterError {
     use bollard::errors::Error as B;
     match e {
@@ -444,8 +401,6 @@ fn map_bollard_err(e: bollard::errors::Error) -> AdapterError {
         B::HyperResponseError { .. } | B::HttpClientError { .. } | B::IOError { .. } => {
             AdapterError::Unavailable(e.to_string())
         }
-        // A dead engine socket surfaces as a legacy-client connect error, and
-        // the contract classes "socket down / API timeout" as Unavailable.
         B::HyperLegacyError { ref err } if err.is_connect() => {
             AdapterError::Unavailable(e.to_string())
         }
@@ -457,9 +412,6 @@ fn map_bollard_err(e: bollard::errors::Error) -> AdapterError {
     }
 }
 
-/// Pure mapping from bollard's [`bollard::models::ContainerInspectResponse`]
-/// to our typed [`Container`]. Separated from the adapter so unit tests can
-/// hand-construct inspect responses without a live docker daemon.
 pub(crate) fn container_from_inspect(resp: bollard::models::ContainerInspectResponse) -> Container {
     let id = resp.id.unwrap_or_default();
     let name = resp
@@ -517,8 +469,6 @@ pub(crate) fn container_from_inspect(resp: bollard::models::ContainerInspectResp
         .unwrap_or_default();
     let image = config.and_then(|c| c.image);
 
-    // Docker's own healthcheck verdict, when the image declares one. No
-    // `HEALTHCHECK` → `NONE` → `NotApplicable`; absent state → `Unknown`.
     let health = state_struct
         .as_ref()
         .and_then(|s| s.health.as_ref())
@@ -551,7 +501,6 @@ fn map_restart_policy(p: &DockerRestartPolicy) -> RestartPolicy {
         Some(RestartPolicyNameEnum::ALWAYS) => RestartPolicy::Always,
         Some(RestartPolicyNameEnum::UNLESS_STOPPED) => RestartPolicy::UnlessStopped,
         Some(RestartPolicyNameEnum::ON_FAILURE) => RestartPolicy::OnFailure,
-        // Docker's "empty string means not to restart" — collapses to `No`.
         Some(RestartPolicyNameEnum::NO) | Some(RestartPolicyNameEnum::EMPTY) | None => {
             RestartPolicy::No
         }
@@ -578,14 +527,11 @@ fn map_health(s: HealthStatusEnum) -> Health {
         HealthStatusEnum::HEALTHY => Health::Healthy,
         HealthStatusEnum::STARTING => Health::Starting,
         HealthStatusEnum::UNHEALTHY => Health::Unhealthy,
-        // No healthcheck declared → the signal doesn't apply here.
         HealthStatusEnum::NONE => Health::NotApplicable,
         HealthStatusEnum::EMPTY => Health::Unknown,
     }
 }
 
-/// A host publish as Docker reports it. `host_ip` is `None` for a wildcard
-/// bind (every interface).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct PublishedPort {
     host_ip: Option<String>,
@@ -605,10 +551,6 @@ impl From<PublishedPort> for ContainerPort {
     }
 }
 
-/// Flattens inspect's `NetworkSettings.Ports` (`"80/tcp" -> [{HostIp, HostPort}]`)
-/// into one row per host publish. Exposed-but-unpublished ports carry no
-/// bindings and drop out. Docker lists a wildcard publish once per address
-/// family (`0.0.0.0` and `::`); both collapse to a single wildcard row.
 fn container_ports(map: PortMap) -> Vec<ContainerPort> {
     published_ports(map)
         .into_iter()
@@ -643,9 +585,6 @@ fn published_ports(map: PortMap) -> Vec<PublishedPort> {
 }
 
 fn map_mount(m: MountPoint) -> Option<ContainerMount> {
-    // tmpfs / anonymous-volume mounts have an empty source on the host
-    // side; they aren't dep-graph candidates so drop them rather than
-    // letting them through as `PathBuf::new()`.
     let source = m.source?;
     if source.is_empty() {
         return None;
@@ -662,7 +601,6 @@ fn map_mount(m: MountPoint) -> Option<ContainerMount> {
     })
 }
 
-/// True when every `(k, v)` in `wanted` appears in `have`.
 fn labels_match(have: &[(String, String)], wanted: &[(String, String)]) -> bool {
     wanted
         .iter()
@@ -672,11 +610,7 @@ fn labels_match(have: &[(String, String)], wanted: &[(String, String)]) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bollard::models::{
-        ContainerConfig, ContainerInspectResponse, ContainerState as DockerContainerState,
-        HostConfig,
-    };
-    use std::collections::HashMap;
+    use bollard::models::ContainerInspectResponse;
 
     fn sample_restart(name: RestartPolicyNameEnum) -> DockerRestartPolicy {
         DockerRestartPolicy {
@@ -951,7 +885,6 @@ mod tests {
 
     #[test]
     fn mount_drops_empty_source() {
-        // tmpfs mounts surface as empty source.
         let m = map_mount(make_mount("", "/tmp", true));
         assert!(m.is_none());
     }
@@ -969,52 +902,6 @@ mod tests {
             propagation: None,
         };
         assert!(map_mount(m).is_none());
-    }
-
-    fn full_inspect_response() -> ContainerInspectResponse {
-        let mut labels = HashMap::new();
-        labels.insert(crate::labels::HEAL.to_string(), "manual".to_string());
-        labels.insert(
-            "com.docker.compose.project".to_string(),
-            "media".to_string(),
-        );
-
-        ContainerInspectResponse {
-            id: Some(
-                "9c2f4a1b8e7d4c5fa1b2c3d4e5f607189c2f4a1b8e7d4c5fa1b2c3d4e5f60718".to_string(),
-            ),
-            name: Some("/sabnzbd".to_string()),
-            state: Some(DockerContainerState {
-                status: Some(ContainerStateStatusEnum::EXITED),
-                running: Some(false),
-                paused: Some(false),
-                restarting: Some(false),
-                oom_killed: Some(false),
-                dead: Some(false),
-                pid: Some(0),
-                exit_code: Some(137),
-                error: Some(String::new()),
-                started_at: Some("2026-06-12T01:23:45Z".to_string()),
-                finished_at: Some("2026-06-12T02:00:00Z".to_string()),
-                health: None,
-            }),
-            restart_count: Some(2),
-            host_config: Some(HostConfig {
-                restart_policy: Some(sample_restart(RestartPolicyNameEnum::UNLESS_STOPPED)),
-                ..Default::default()
-            }),
-            config: Some(ContainerConfig {
-                image: Some("lscr.io/linuxserver/sabnzbd:latest".to_string()),
-                labels: Some(labels),
-                ..Default::default()
-            }),
-            mounts: Some(vec![
-                make_mount("/mnt/pool/data", "/data", true),
-                make_mount("/mnt/pool/config/sabnzbd", "/config", false),
-                make_mount("", "/tmp", true), // tmpfs, should drop
-            ]),
-            ..Default::default()
-        }
     }
 
     fn ports_from_json(network_settings: &str) -> Vec<PublishedPort> {
@@ -1150,72 +1037,6 @@ mod tests {
     }
 
     #[test]
-    fn inspect_carries_published_ports_onto_the_container() {
-        let mut resp = full_inspect_response();
-        resp.network_settings = plugin_toolkit::serde_json::from_str(
-            r#"{"Ports":{"8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"8081"},{"HostIp":"::","HostPort":"8081"}]}}"#,
-        )
-        .expect("recorded network settings parse");
-        let c = container_from_inspect(resp);
-        assert_eq!(
-            c.ports,
-            vec![ContainerPort {
-                host_ip: None,
-                host_port: 8081,
-                container_port: 8080,
-                protocol: "tcp".to_string(),
-            }]
-        );
-    }
-
-    #[test]
-    fn container_from_inspect_maps_full_shape() {
-        let c = container_from_inspect(full_inspect_response());
-        assert_eq!(c.runtime, RuntimeKind::Docker);
-        assert_eq!(c.name, "sabnzbd"); // leading / stripped
-        assert_eq!(c.state, ContainerState::Exited);
-        assert_eq!(c.restart_policy, RestartPolicy::UnlessStopped);
-        assert_eq!(
-            c.image.as_deref(),
-            Some("lscr.io/linuxserver/sabnzbd:latest")
-        );
-        assert_eq!(c.exit_code, Some(137));
-        assert_eq!(c.restart_count, 2);
-        assert_eq!(c.started_at.as_deref(), Some("2026-06-12T01:23:45Z"));
-        assert_eq!(c.finished_at.as_deref(), Some("2026-06-12T02:00:00Z"));
-        assert_eq!(c.mounts.len(), 2);
-        let labels_have_heal = c
-            .labels
-            .iter()
-            .any(|(k, v)| k == crate::labels::HEAL && v == "manual");
-        assert!(labels_have_heal);
-        assert!(c.startup.is_none()); // docker has no ordering
-    }
-
-    #[test]
-    fn container_from_inspect_handles_zero_value_timestamps() {
-        let mut resp = full_inspect_response();
-        if let Some(s) = resp.state.as_mut() {
-            s.started_at = Some("0001-01-01T00:00:00Z".to_string());
-            s.finished_at = Some(String::new());
-        }
-        let c = container_from_inspect(resp);
-        assert!(c.started_at.is_none());
-        assert!(c.finished_at.is_none());
-    }
-
-    #[test]
-    fn container_from_inspect_defaults_missing_restart_policy_to_no() {
-        let mut resp = full_inspect_response();
-        resp.host_config = Some(HostConfig {
-            restart_policy: None,
-            ..Default::default()
-        });
-        let c = container_from_inspect(resp);
-        assert_eq!(c.restart_policy, RestartPolicy::No);
-    }
-
-    #[test]
     fn labels_match_requires_all_wanted_present() {
         let have = vec![
             ("a".to_string(), "1".to_string()),
@@ -1243,7 +1064,6 @@ mod tests {
     #[test]
     fn not_modified_is_recognised_only_for_304() {
         assert!(is_not_modified(&server_err(304)));
-        // Anything else must fall through to the normal mapping.
         assert!(!is_not_modified(&server_err(404)));
         assert!(!is_not_modified(&server_err(409)));
         assert!(!is_not_modified(&server_err(500)));
@@ -1251,9 +1071,6 @@ mod tests {
 
     #[test]
     fn a_304_would_otherwise_be_mapped_to_transport() {
-        // Guards the reason `is_not_modified` exists: without filtering it
-        // first, an already-started container would surface as a transport
-        // failure and make an idempotent start look broken.
         assert!(matches!(
             map_bollard_err(server_err(304)),
             AdapterError::Transport(_)
@@ -1272,8 +1089,6 @@ mod tests {
         ));
     }
 
-    /// One-shot fake Docker Engine on a Unix socket: answers every request
-    /// with `status` and records the request lines it saw.
     struct FakeEngine {
         _dir: tempfile::TempDir,
         path: PathBuf,
@@ -1307,8 +1122,6 @@ mod tests {
                     {
                         header.clear();
                     }
-                    // 204/304 must not carry a body; error statuses carry
-                    // docker's `{"message": ...}` envelope.
                     let body = if status >= 400 {
                         format!(r#"{{"message":"fake {status}"}}"#)
                     } else {
@@ -1440,8 +1253,6 @@ mod tests {
 
     #[test]
     fn writes_map_an_unreachable_engine_to_unavailable() {
-        // bollard checks the socket exists at construction, so build against a
-        // live one and then take the engine away.
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("gone.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");

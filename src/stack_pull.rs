@@ -1,7 +1,3 @@
-//! `docker.stack_pull_pinned` — the target half of a stack move: pull each
-//! image of a `docker.stack_manifest` by its digest and tag it back to the
-//! reference compose names, so `compose up` on this host runs exactly what
-//! the source ran instead of pulling a newer `:latest`.
 #![allow(clippy::disallowed_types)]
 
 use bollard::Docker;
@@ -10,9 +6,6 @@ use plugin_toolkit::prelude::*;
 
 use crate::image_ref::{repository, written_repository};
 
-const TOOL: &str = "docker.stack_pull_pinned";
-
-/// One `image=repo@sha256:…` pair from the source's manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pin {
     pub image: String,
@@ -38,7 +31,6 @@ pub fn parse(pair: &str) -> Result<Pin> {
     if !valid {
         bail!("'{pair}': '{digest}' is not a sha256 digest");
     }
-    // Tagging a different repository's digest as `image` would run the wrong software.
     if repository(pinned) != repository(image) {
         bail!("'{pair}': '{pinned}' is not a digest of '{image}'");
     }
@@ -51,8 +43,6 @@ pub fn parse(pair: &str) -> Result<Pin> {
     })
 }
 
-/// `(repo, tag)` to re-tag `image` as, or `None` when `image` is itself a
-/// digest reference and needs no tag.
 pub fn tag_target(image: &str) -> Option<(&str, &str)> {
     if image.contains('@') {
         return None;
@@ -67,14 +57,12 @@ pub fn tag_target(image: &str) -> Option<(&str, &str)> {
 #[schemars(crate = "plugin_toolkit::schemars")]
 #[serde(rename_all = "camelCase")]
 pub enum FindingKind {
-    /// The registry no longer serves this digest; the exact image cannot be
-    /// reproduced on the target.
     DigestGone,
     PullFailed,
     TagFailed,
 }
 
-#[orca_struct(rename_all = "camelCase", eq)]
+#[orca::object(rename_all = "camelCase", eq)]
 pub struct PullFinding {
     pub image: String,
     pub pinned: String,
@@ -82,27 +70,25 @@ pub struct PullFinding {
     pub message: String,
 }
 
-#[orca_struct(rename_all = "camelCase", eq, default)]
+#[orca::object(rename_all = "camelCase", eq, default)]
 pub struct StackPullOutput {
     pub executed: bool,
-    #[orca(description = "`image=pinned` pairs pulled and tagged (execute), or that would be.")]
+
     pub pulled: Vec<String>,
     pub findings: Vec<PullFinding>,
-    #[orca(description = "Dry run only: what each pin would be tagged as.")]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+
+    #[orca(default)]
     pub plan: Vec<PlannedPin>,
 }
 
-#[orca_struct(rename_all = "camelCase", eq)]
+#[orca::object(rename_all = "camelCase", eq)]
 pub struct PlannedPin {
     pub image: String,
     pub pinned: String,
-    #[orca(description = "`repo:tag` the pulled digest would be tagged as, or `no retag`.")]
+
     pub tag_as: String,
 }
 
-/// Only a missing manifest means the digest is gone; a 404 for a missing
-/// repository or unreachable host is a plain pull failure.
 fn is_digest_gone(e: &bollard::errors::Error, pinned: &str) -> bool {
     let m = e.to_string().to_lowercase();
     if m.contains("manifest unknown") {
@@ -172,60 +158,14 @@ pub async fn apply(docker: &Docker, pins: &[Pin]) -> StackPullOutput {
     out
 }
 
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackPullPinnedArgs {
-    #[orca(
-        description = "`<image>=<repo@sha256:…>` pairs, the `image`/`pinned` fields of the source host's `docker.stack_manifest`. Comma-separated on the CLI."
-    )]
     #[arg(long, value_delimiter = ',')]
     pub pins: Vec<String>,
-    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
-    #[arg(long)]
-    #[serde(default, rename = "dryRun", alias = "dry_run")]
-    pub dry_run: bool,
-}
 
-#[orca_tool(
-    id = "01a263f2-a82d-706c-8c89-b868879e9f69",
-    description = "**Stage a moved stack's images on this host**: pull each image by the digest the source host runs and tag it to the reference compose uses, so the stack starts on identical images. A digest the registry no longer serves is reported as a `digestGone` finding, never substituted.",
-    domain = "docker",
-    verb = "stack_pull_pinned",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_pull_pinned(
-    args: DockerStackPullPinnedArgs,
-    ctx: &ToolCtx,
-) -> Result<StackPullOutput> {
-    let args = DockerStackPullPinnedArgs {
-        dry_run: args.dry_run || ctx.dry_run(),
-        ..args
-    };
-    crate::execute::require_admin(TOOL, ctx)?;
-    let pins = args
-        .pins
-        .iter()
-        .map(|p| parse(p))
-        .collect::<Result<Vec<_>>>()?;
-    if args.dry_run {
-        return Ok(StackPullOutput {
-            executed: false,
-            plan: pins
-                .iter()
-                .map(|p| PlannedPin {
-                    image: p.image.clone(),
-                    pinned: p.pinned.clone(),
-                    tag_as: tag_target(&p.image)
-                        .map_or_else(|| "no retag".into(), |(r, t)| format!("{r}:{t}")),
-                })
-                .collect(),
-            ..Default::default()
-        });
-    }
-    let docker = &crate::registration::adapter()
-        .client()
-        .map_err(|e| anyhow!("{e}"))?;
-    Ok(apply(docker, &pins).await)
+    #[arg(long)]
+    #[orca(default, rename = "dryRun", alias = "dry_run")]
+    pub dry_run: bool,
 }
 
 #[cfg(test)]
@@ -392,39 +332,5 @@ mod tests {
         assert_eq!(tags.len(), 1, "a digest reference is not re-tagged");
         assert!(tags[0].contains(&format!("{}/tag", at("redis", A))));
         assert!(tags[0].contains("repo=redis") && tags[0].contains("tag=latest"));
-    }
-
-    #[test]
-    fn dry_run_lists_and_touches_nothing() {
-        let out = plugin_toolkit::reactor::block_on(docker_stack_pull_pinned(
-            DockerStackPullPinnedArgs {
-                pins: vec![
-                    format!("redis:7={}", at("redis", A)),
-                    format!("{}={}", at("app", B), at("app", B)),
-                ],
-                dry_run: true,
-            },
-            &crate::test_support::admin(),
-        ))
-        .unwrap();
-        assert!(!out.executed);
-        assert!(out.pulled.is_empty());
-        let tags: Vec<_> = out.plan.iter().map(|p| p.tag_as.as_str()).collect();
-        assert_eq!(tags, ["redis:7", "no retag"]);
-    }
-
-    #[test]
-    fn refuses_a_non_admin_caller() {
-        for ctx in crate::test_support::non_admins() {
-            let err = plugin_toolkit::reactor::block_on(docker_stack_pull_pinned(
-                DockerStackPullPinnedArgs {
-                    pins: vec![],
-                    dry_run: true,
-                },
-                &ctx,
-            ))
-            .unwrap_err();
-            crate::test_support::assert_admin_refusal(&err.to_string());
-        }
     }
 }

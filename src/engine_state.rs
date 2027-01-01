@@ -1,9 +1,3 @@
-//! The engine-state archive behind `docker.backup` / `docker.restore`.
-//!
-//! Both directions run in-process over one open file: restore checks every
-//! entry from the same reader it extracts from, so neither a swapped path nor
-//! a crafted listing can slip an entry past the check.
-
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -15,26 +9,15 @@ use flate2::write::GzEncoder;
 use plugin_toolkit::prelude::*;
 use tar::{Archive, Builder, Entry, EntryType};
 
-/// Comma-separated backup roots, set on the daemon.
 pub const BACKUP_ROOTS_ENV: &str = "ORCA_DOCKER_BACKUP_ROOTS";
 const DEFAULT_BACKUP_ROOT: &str = "/mnt/backups";
 
-/// Lima's VM ssh keypair. Lima generates a missing pair on start, and the
-/// guest re-applies the current public key each boot (the cidata instance-id
-/// changes on every start, so cloud-init re-runs its user setup), so a
-/// restored host needs neither.
 pub const EXCLUDED: &[&str] = &["_lima/_config/user", "_lima/_config/user.pub"];
 
-/// Lima's disk dir: colima's persistent data disk, holding the VM's container
-/// images and volumes.
 const DISKS_DIR: &str = "_lima/_disks";
-/// Per-instance VM disks under `_lima/<instance>/` (`disk` links to
-/// `diffdisk`).
 const INSTANCE_DISKS: &[&str] = &["basedisk", "diffdisk", "disk"];
 const IMAGE_EXTENSIONS: &[&str] = &["iso", "img", "qcow2", "raw"];
 
-/// Backups are config only: VM and disk images are left out. `rel` is
-/// relative to the colima root, whatever subdir is being backed up.
 fn is_vm_image(rel: &Path) -> bool {
     if rel.starts_with(DISKS_DIR) {
         return true;
@@ -51,8 +34,6 @@ fn is_vm_image(rel: &Path) -> bool {
         .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Roots a backup may be written to or restored from: the daemon's
-/// [`BACKUP_ROOTS_ENV`], else `/mnt/backups`.
 pub fn backup_roots() -> Vec<String> {
     let from_env: Vec<String> = std::env::var(BACKUP_ROOTS_ENV)
         .unwrap_or_default()
@@ -68,8 +49,6 @@ pub fn backup_roots() -> Vec<String> {
     }
 }
 
-/// Absolute, or climbing out with `..`: either could land outside the dir an
-/// archive is extracted into.
 fn leaves_root(p: &Path) -> bool {
     p.components().any(|c| {
         matches!(
@@ -79,10 +58,6 @@ fn leaves_root(p: &Path) -> bool {
     })
 }
 
-/// What a backup of `state` holds, as paths relative to it, and what it
-/// leaves out with the reason. Exclusions match paths relative to `root`
-/// (the resolved `$HOME/.colima`), so backing up a subdir of it cannot pick up
-/// the key or the disks.
 pub fn members(state: &Path, root: &Path) -> Result<(Vec<PathBuf>, Vec<String>)> {
     let scope = state
         .strip_prefix(root)
@@ -143,9 +118,6 @@ fn walk(
     Ok(())
 }
 
-/// Write `state` to `docker-engine-state-<stamp>.tar.gz` in `dest`, mode 0600
-/// since it can hold VM credentials. Built under a temporary name and renamed
-/// into place, so a failed run never leaves a truncated archive behind.
 pub fn pack(state: &Path, root: &Path, dest: &Path, stamp: &str) -> Result<(PathBuf, Vec<String>)> {
     let (members, excluded) = members(state, root)?;
     let name = format!("docker-engine-state-{stamp}.tar.gz");
@@ -176,11 +148,6 @@ pub fn pack(state: &Path, root: &Path, dest: &Path, stamp: &str) -> Result<(Path
     Ok((archive, excluded))
 }
 
-/// Whether `entry` is extracted: refuses any entry that could land outside the
-/// extraction dir or is not a file, directory or link. A relative link target
-/// without `..` can only descend, so chains of such links stay inside too; a
-/// check that allowed `..` would not, since `a -> .` then `b -> a/..`
-/// resolves above the root.
 fn admit<R: Read>(entry: &Entry<'_, R>) -> Result<bool> {
     let path = entry.path()?;
     if leaves_root(&path) {
@@ -204,7 +171,6 @@ fn admit<R: Read>(entry: &Entry<'_, R>) -> Result<bool> {
             }
             Ok(true)
         }
-        // Archive-wide metadata, not a member.
         EntryType::XGlobalHeader => Ok(false),
         other => bail!(
             "archive entry '{}' is {other:?}, not a file, directory or link",
@@ -213,8 +179,6 @@ fn admit<R: Read>(entry: &Entry<'_, R>) -> Result<bool> {
     }
 }
 
-/// Ceilings on what one archive may expand to, so a gzip bomb fails the
-/// check instead of filling the disk.
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub bytes: u64,
@@ -226,7 +190,6 @@ pub const LIMITS: Limits = Limits {
     entries: 100_000,
 };
 
-/// A reader that errors once more than `limit` bytes have come through.
 struct Capped<R> {
     inner: R,
     left: u64,
@@ -246,16 +209,12 @@ impl<R: Read> Read for Capped<R> {
     }
 }
 
-/// How entries land on disk.
 #[derive(Clone, Copy)]
 struct Unpack {
-    /// Mode bits cleared from every entry.
     mask: u32,
-    /// Restore the archive's owners.
     owners: bool,
 }
 
-/// Engine state is the owner's alone.
 const ENGINE: Unpack = Unpack {
     mask: 0o077,
     owners: false,
@@ -272,13 +231,9 @@ fn archive(
         left: limits.bytes,
         limit: limits.bytes,
     });
-    // Without preserved permissions the setuid, setgid and sticky bits are
-    // dropped.
     archive.set_preserve_permissions(false);
     archive.set_preserve_ownerships(unpack.owners);
     archive.set_unpack_xattrs(false);
-    // Without it the archive's mode bits land verbatim (an explicit chmod
-    // that bypasses the umask), so a 0777 entry would be world-writable.
     archive.set_mask(unpack.mask);
     Ok(archive)
 }
@@ -294,7 +249,6 @@ fn count(seen: &mut usize, limits: Limits) -> Result<()> {
     Ok(())
 }
 
-/// Check every entry of the archive open as `file`.
 pub fn validate(file: &mut File) -> Result<()> {
     validate_within(file, LIMITS)
 }
@@ -308,11 +262,6 @@ pub(crate) fn validate_within(file: &mut File, limits: Limits) -> Result<()> {
     Ok(())
 }
 
-/// Admit one entry of a volume archive as the Engine API writes it: every
-/// path under `root`, nothing traversing out. Symlink targets are not
-/// checked: the engine extracts chrooted into the volume, where an absolute
-/// or `..` target resolves inside it. A hard link names another archive
-/// member, so its target gets the path check.
 fn admit_volume<R: Read>(entry: &Entry<'_, R>, root: &str) -> Result<bool> {
     let path = entry.path()?;
     let under = |p: &Path| {
@@ -348,7 +297,6 @@ fn admit_volume<R: Read>(entry: &Entry<'_, R>, root: &str) -> Result<bool> {
     }
 }
 
-/// Check every entry of the volume archive open as `file`, rooted at `root`.
 pub(crate) fn validate_volume(file: &mut File, root: &str, limits: Limits) -> Result<()> {
     let mut seen = 0;
     for entry in archive(file, limits, ENGINE)?.entries()? {
@@ -359,11 +307,6 @@ pub(crate) fn validate_volume(file: &mut File, root: &str, limits: Limits) -> Re
     Ok(())
 }
 
-/// Extract `file` into `dir`, checking each entry again as it is read:
-/// [`validate`] keeps a bad archive from getting this far, this keeps the
-/// extraction safe even if the file changed in between. `unpack_in` also
-/// refuses to write through a symlink that leaves `dir`. Mode bits are masked
-/// to owner-only with no setuid/setgid/sticky; ownership is never restored.
 fn extract(file: &mut File, dir: &Path, limits: Limits, unpack: Unpack) -> Result<()> {
     let mut seen = 0;
     for entry in archive(file, limits, unpack)?.entries()? {
@@ -383,11 +326,7 @@ fn extract(file: &mut File, dir: &Path, limits: Limits, unpack: Unpack) -> Resul
     Ok(())
 }
 
-/// Extract a stack archive into `dir`, checking every entry as
-/// [`extract`] does. Modes are kept but for the setuid, setgid and sticky
-/// bits; owners are kept when running as root, as `tar` would.
 pub(crate) fn extract_stack(file: &mut File, dir: &Path) -> Result<()> {
-    // SAFETY: geteuid has no preconditions and cannot fail.
     let root = unsafe { libc::geteuid() } == 0;
     extract(
         file,
@@ -400,13 +339,6 @@ pub(crate) fn extract_stack(file: &mut File, dir: &Path) -> Result<()> {
     )
 }
 
-/// Restore the archive open as `file` into `state` without ever leaving it
-/// half-restored. The archive is extracted into a fresh sibling dir; whatever
-/// the old `state` holds that the archive does not (the VM disks a
-/// config-only backup leaves out) is moved across, as extracting over it
-/// would have kept it; then the dirs are swapped by rename. Any failure
-/// before the swap completes puts everything back. Returns the old dir when
-/// it could not be removed afterwards.
 pub fn restore_into(file: &mut File, state: &Path) -> Result<Option<PathBuf>> {
     restore_within(file, state, LIMITS)
 }
@@ -460,10 +392,6 @@ fn restore_within(file: &mut File, state: &Path, limits: Limits) -> Result<Optio
     Ok(fs::remove_dir_all(&aside).err().map(|_| aside))
 }
 
-/// Move everything under `old` that has no counterpart under `new` across,
-/// recording each move relative to the roots. A path that is a directory on
-/// one side and not on the other is refused: either way the swap would drop
-/// the old subtree.
 pub(crate) fn carry_over(
     old: &Path,
     new: &Path,
@@ -486,7 +414,6 @@ pub(crate) fn carry_over(
             Err(e) => return Err(e.into()),
             Ok(m) => match (m.is_dir(), fs::symlink_metadata(&from)?.is_dir()) {
                 (true, true) => carry_over(old, new, &r, moved)?,
-                // The archive's file wins, as it would extracting over it.
                 (false, false) => {}
                 (in_archive, _) => bail!(
                     "'{}' is a {} in the archive but a {} in the state dir; refusing to replace it",
@@ -508,9 +435,6 @@ pub(crate) fn carry_over(
     Ok(())
 }
 
-/// Undo a failed swap: move carried-over entries back from `staging` to
-/// `state`, newest first, and remove `staging` only if every one made it back;
-/// otherwise keep it and name it, since it still holds them.
 pub(crate) fn abandon(
     e: plugin_toolkit::anyhow::Error,
     moved: &[PathBuf],
@@ -535,14 +459,11 @@ pub(crate) fn abandon(
     ))
 }
 
-/// The path the open `file` actually refers to, from the descriptor itself.
 #[cfg(target_os = "macos")]
 pub fn fd_path(file: &File) -> Result<PathBuf> {
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
     let mut buf = vec![0u8; libc::PATH_MAX as usize];
-    // SAFETY: F_GETPATH writes at most PATH_MAX bytes into `buf`, which is
-    // exactly that long and outlives the call.
     let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
     if rc == -1 {
         return Err(io::Error::last_os_error().into());
@@ -551,7 +472,6 @@ pub fn fd_path(file: &File) -> Result<PathBuf> {
     Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
 }
 
-/// The path the open `file` actually refers to, from the descriptor itself.
 #[cfg(target_os = "linux")]
 pub fn fd_path(file: &File) -> Result<PathBuf> {
     use std::os::fd::AsRawFd;
@@ -566,8 +486,6 @@ pub fn fd_path(_file: &File) -> Result<PathBuf> {
     bail!("cannot read an open file's path on this platform")
 }
 
-/// Symlinks already under `state` that resolve outside it. Extraction would
-/// write through them, so restore refuses while any exist.
 pub fn outward_links(state: &Path) -> Result<Vec<String>> {
     if state.symlink_metadata().is_err() {
         return Ok(Vec::new());
@@ -595,7 +513,6 @@ fn escapes(link: &Path, root: &Path) -> Result<bool> {
     if let Ok(resolved) = link.canonicalize() {
         return Ok(!resolved.starts_with(root));
     }
-    // Dangling: judge where it would point once its target is created.
     let target = fs::read_link(link)?;
     let joined = match link.parent() {
         Some(parent) if target.is_relative() => parent.join(&target),
@@ -612,6 +529,87 @@ fn escapes(link: &Path, root: &Path) -> Result<bool> {
         }
     }
     Ok(!lexical.starts_with(root))
+}
+
+pub struct EngineState;
+
+const BACKUP_KIND: &str = "docker-engine";
+
+impl plugin_toolkit::backup::BackupKindPlugin for EngineState {
+    fn kind(&self) -> &str {
+        BACKUP_KIND
+    }
+
+    fn backup(
+        &self,
+        payload_dir: &Path,
+        _instance: &str,
+    ) -> std::result::Result<plugin_toolkit::contract::backup::BackupOutcome, String> {
+        let pack_into = || -> Result<Vec<String>> {
+            let home = std::env::var("HOME").unwrap_or_default();
+            let state = crate::lifecycle::state_dir(None, &home)?;
+            let stamp = plugin_toolkit::time::now().compact();
+            Ok(pack(&state, &state, payload_dir, &stamp)?.1)
+        };
+        let excluded = pack_into().map_err(|e| format!("{e:#}"))?;
+        Ok(plugin_toolkit::contract::backup::BackupOutcome {
+            checksum: None,
+            note: (!excluded.is_empty()).then(|| format!("excluded: {}", excluded.join(", "))),
+            unchanged: false,
+        })
+    }
+
+    fn restore(&self, payload_dir: &Path, _instance: &str) -> std::result::Result<(), String> {
+        let restore_from = || -> Result<()> {
+            let archive = fs::read_dir(payload_dir)?
+                .filter_map(std::result::Result::ok)
+                .map(|e| e.path())
+                .find(|p| p.to_string_lossy().ends_with(".tar.gz"))
+                .ok_or_else(|| anyhow!("no engine-state archive in '{}'", payload_dir.display()))?;
+            let mut file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&archive)?;
+            let home = std::env::var("HOME").unwrap_or_default();
+            let state = crate::lifecycle::state_dir(None, &home)?;
+            let outward = outward_links(&state)?;
+            if !outward.is_empty() {
+                bail!(
+                    "state dir '{}' holds symlinks leading outside it: {}",
+                    state.display(),
+                    outward.join(", ")
+                );
+            }
+            validate(&mut file)?;
+            if let Some(parent) = state.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            restore_into(&mut file, &state)?;
+            Ok(())
+        };
+        restore_from().map_err(|e| format!("{e:#}"))
+    }
+}
+
+pub fn backup_kind_def() -> plugin_toolkit::abi::BackendDef {
+    plugin_toolkit::backend_def::backup_kind_backend_def(BACKUP_KIND, BACKUP_KIND)
+}
+
+pub fn dispatch_backup(
+    name: &str,
+    args: plugin_toolkit::utils::json::JsonRpcValue,
+) -> Option<
+    std::result::Result<
+        plugin_toolkit::utils::json::JsonRpcValue,
+        plugin_toolkit::utils::json::JsonRpcValue,
+    >,
+> {
+    let op = name.strip_prefix(BACKUP_KIND)?.strip_prefix('.')?;
+    Some(plugin_toolkit::backup::dispatch_kind_op(
+        &EngineState,
+        op,
+        args,
+    ))
 }
 
 #[cfg(test)]
@@ -739,8 +737,6 @@ mod tests {
         assert!(disks.is_empty(), "{disks:?}");
     }
 
-    /// A `.tar.gz` of `entries` as `(name, mode, body)`; a `None` body is a
-    /// directory.
     fn built(dir: &Path, entries: &[(&str, u32, Option<&[u8]>)]) -> PathBuf {
         let path = dir.join("built.tar.gz");
         let mut builder = Builder::new(GzEncoder::new(
@@ -906,7 +902,6 @@ mod tests {
         fs::create_dir_all(&staging).unwrap();
         fs::write(staging.join("back"), b"b").unwrap();
         fs::write(staging.join("stuck"), b"s").unwrap();
-        // A non-empty directory where `stuck` must return blocks the rename.
         fs::create_dir_all(state.join("stuck/occupied")).unwrap();
         let moved = [PathBuf::from("back"), PathBuf::from("stuck")];
         let err = abandon(anyhow!("boom"), &moved, &staging, &state);

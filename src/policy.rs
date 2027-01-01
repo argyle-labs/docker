@@ -1,32 +1,3 @@
-//! Compose content policy for managed stacks, checked before a compose file
-//! is written (`deploy`, `set`, `edit`, `fix`, `restore`) and before compose
-//! runs it (`up` and the lifecycle actions).
-//!
-//! `deploy` is a unit create, which reaches the plugin without a caller
-//! identity (orca#788), so the plugin cannot require admin on every stack
-//! verb. The policy is an allowlist over the resolved config (`compose
-//! config`, every profile enabled): a key it does not know is refused, and
-//! every setting that reaches the host (privileged, host or shared
-//! namespaces, extra capabilities, devices, binds outside the stack dir,
-//! other projects' volumes and networks, the host network) needs a grant.
-//! Grants are recorded by an admin through `docker.stack_allow`, either one
-//! by one or by approving what the stack runs now; approving an unregistered
-//! compose project registers it with its grants. Each is bound to a digest
-//! of its service's whole resolved definition (env files included) and to
-//! its image's registry content digest, so any change to the service or to
-//! what its image tag holds voids its grants until an admin approves again.
-//!
-//! A few things are refused outright, with no grant: a path with a `..`
-//! component or that cannot be resolved, a bind that contains the stack dir,
-//! its parent, a stacks root, a backup root or another stack's dir, a bind
-//! inside another stack's dir or of one of the stack's own compose or `.env`
-//! files, binds that nest inside one another, an env file, build context or
-//! Dockerfile outside the stack dir, a grant on a service that builds its
-//! image, and keys the policy does not know.
-//!
-//! [`gate`] returns the exact config it checked, and compose runs from that
-//! ([`Checked`]), so a compose file changed after the check is never used.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -36,11 +7,10 @@ use plugin_toolkit::serde_json::{self, Value};
 use crate::compose::{self, Compose};
 use crate::image_ref::ImageRef;
 use crate::stacks::{self, StackDir, StackRow};
-use crate::{container_delete, container_inspect, engine_state, execute, fsat, ownership};
+use crate::{engine_state, fsat};
 
 pub const ALLOW_PRIVILEGED: &str = "privileged";
 pub const ALLOW_PID_HOST: &str = "pid:host";
-/// `pid: container:<x>` or `service:<x>`: another container's namespace.
 pub const ALLOW_PID_SHARED: &str = "pid:shared";
 pub const ALLOW_IPC_HOST: &str = "ipc:host";
 pub const ALLOW_IPC_SHARED: &str = "ipc:shared";
@@ -49,21 +19,12 @@ pub const ALLOW_NETWORK_SHARED: &str = "network_mode:shared";
 pub const ALLOW_USERNS_HOST: &str = "userns_mode:host";
 pub const ALLOW_CGROUP_HOST: &str = "cgroup:host";
 pub const ALLOW_SECURITY_OPT: &str = "security_opt";
-/// `devices`, `gpus` and device reservations under `deploy`.
 pub const ALLOW_DEVICES: &str = "devices";
 pub const ALLOW_VOLUMES_FROM: &str = "volumes_from";
-/// Prefix of a capability grant: `cap_add:SYS_ADMIN`.
 pub const ALLOW_CAP: &str = "cap_add:";
-/// Prefix of a per-path bind grant: `bind:/var/run/docker.sock`. Secret and
-/// config `file:` sources are bind mounts too and use the same grant.
 pub const ALLOW_BIND: &str = "bind:";
-/// Prefix of a grant for a volume the project does not own, external or
-/// named outside the project: `external_volume:<engine name>`.
 pub const ALLOW_EXTERNAL_VOLUME: &str = "external_volume:";
-/// Prefix of a grant for a network the project does not own, external or
-/// named outside the project: `network:<engine name>`.
 pub const ALLOW_NETWORK: &str = "network:";
-/// Prefix of a network driver grant: `network_driver:macvlan`.
 pub const ALLOW_NETWORK_DRIVER: &str = "network_driver:";
 
 const FIXED_GRANTS: &[&str] = &[
@@ -82,14 +43,7 @@ const FIXED_GRANTS: &[&str] = &[
 ];
 
 const ALLOW_TOOL: &str = "docker.stack_allow";
-/// Prefix of the `after` item an adoption adds: `adopt:<dir>/<file>`.
-const ADOPT_ITEM: &str = "adopt:";
-const ADOPT_CONTAINER_TOOL: &str = "docker.stack_adopt_container";
 
-/// Capabilities a service may add without a grant: Docker's default set,
-/// which every container already holds, so adding one is a no-op, plus
-/// `NET_ADMIN`, which acts on the container's own network namespace (the
-/// host's needs the `network_mode:host` grant).
 const SAFE_CAPS: &[&str] = &[
     "AUDIT_WRITE",
     "CHOWN",
@@ -108,7 +62,6 @@ const SAFE_CAPS: &[&str] = &[
     "NET_ADMIN",
 ];
 
-/// Service keys with no host reach of their own.
 const PLAIN_SERVICE_KEYS: &[&str] = &[
     "annotations",
     "attach",
@@ -166,7 +119,6 @@ const PLAIN_SERVICE_KEYS: &[&str] = &[
     "working_dir",
 ];
 
-/// Service keys the checks below judge.
 const CHECKED_SERVICE_KEYS: &[&str] = &[
     "build",
     "cap_add",
@@ -203,12 +155,8 @@ const NETWORK_KEYS: &[&str] = &[
     "internal",
     "labels",
 ];
-/// Network drivers that need no grant. `host` needs the host network grant;
-/// `macvlan` and `ipvlan` put the container on the host's LAN and need a
-/// driver grant; any other is refused.
 const PLAIN_NETWORK_DRIVERS: &[&str] = &["", "bridge", "overlay"];
 const GRANTED_NETWORK_DRIVERS: &[&str] = &["macvlan", "ipvlan"];
-/// `network_mode` values that join no named network.
 const PLAIN_NETWORK_MODES: &[&str] = &["", "bridge", "default", "none"];
 const VOLUME_KEYS: &[&str] = &["name", "driver", "driver_opts", "external", "labels"];
 const SECRET_KEYS: &[&str] = &[
@@ -234,7 +182,6 @@ const BUILD_KEYS: &[&str] = &[
     "network",
     "extra_hosts",
 ];
-/// `local` volume mount types that do not take a host path as `device`.
 const REMOTE_VOLUME_TYPES: &[&str] = &["nfs", "nfs4", "cifs", "tmpfs"];
 const DIGEST_PREFIX: &str = "sha256:";
 
@@ -243,20 +190,13 @@ pub fn is_digest(d: &str) -> bool {
         .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// One exception an admin recorded: `allow` for `service` while it runs
-/// `image` with registry content `image_digest` and its resolved definition
-/// hashes to `definition`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct Grant {
     pub service: String,
-    /// The service's `image` as compose resolves it.
     pub image: String,
-    /// `sha256:<hex>` of the service's definition (see [`digests`]).
     pub definition: String,
-    /// The image's registry content digest(s), `sha256:<hex>[,...]` (see
-    /// [`ImagePin`]).
     pub image_digest: String,
     pub allow: String,
 }
@@ -274,8 +214,6 @@ impl std::fmt::Display for Grant {
 impl std::str::FromStr for Grant {
     type Err = plugin_toolkit::anyhow::Error;
 
-    /// `<service>|<image>|<definition>|<image digest>|<grant>`. None of the
-    /// first four can hold a `|`; the grant may.
     fn from_str(s: &str) -> Result<Self> {
         let mut parts = s.splitn(5, '|');
         let (Some(service), Some(image), Some(definition), Some(image_digest), Some(allow)) = (
@@ -308,14 +246,10 @@ impl std::str::FromStr for Grant {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Violation {
-    /// Empty for a project-level setting no service uses.
     pub service: String,
     pub image: String,
-    /// The service's definition digest; empty with no service.
     pub definition: String,
-    /// The image's registry content digest; empty when it has none.
     pub image_digest: String,
-    /// The grant that admits it; `None` when nothing can.
     pub allow: Option<String>,
     pub detail: String,
 }
@@ -332,54 +266,32 @@ impl Violation {
     }
 }
 
-/// An image's registry identity, from `docker image inspect`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImagePin {
-    /// The content digests of its `RepoDigests`, sorted and joined by `,`.
     pub digest: String,
-    /// One of its `RepoDigests` (`repo@sha256:...`), which compose runs so
-    /// a tag retagged after the check is never used.
     pub reference: String,
 }
 
-/// What each service's grants are bound to.
 #[derive(Debug, Default)]
 pub struct Pins {
-    /// [`digests`] of the user's own files.
     pub definitions: BTreeMap<String, String>,
-    /// Each service's image, where it has a registry digest. A built or
-    /// unpulled image has none and cannot hold a grant.
     pub images: BTreeMap<String, ImagePin>,
 }
 
 pub type Resolver<'a> = &'a dyn Fn(&Path) -> Result<PathBuf>;
 
-/// The host paths the policy judges sources against, all resolved.
 pub struct Roots {
     stack_dir: PathBuf,
-    /// A source that is or contains one of these is refused outright.
     protected: Vec<PathBuf>,
-    /// Other registered stacks' dirs: a source inside one is refused.
     other_dirs: Vec<PathBuf>,
-    /// Other registered stacks' granted bind paths: a source may equal one,
-    /// never nest with one.
     other_binds: Vec<PathBuf>,
-    /// File names in the stack dir that orca reads or writes, never bindable.
     own_files: BTreeSet<String>,
-    /// The daemon's home and docker config dirs: no bind may be, contain or
-    /// sit inside one.
     daemon_dirs: Vec<PathBuf>,
-    /// The stack being judged.
     stack: String,
-    /// Every image a granted service of any registered stack runs.
     granted_images: Vec<GrantedImage>,
-    /// Writable bind sources of the host's containers, and each container's
-    /// name: compose builds before it recreates or removes any of them.
     container_binds: Vec<(PathBuf, String)>,
 }
 
-/// An image a granted service runs: `stack`'s `service` holds a grant while
-/// running `image` (see [`ImageRef::canonical`]).
 #[derive(Debug, Clone)]
 pub struct GrantedImage {
     pub image: String,
@@ -421,21 +333,17 @@ impl Roots {
         })
     }
 
-    /// With the daemon's home and docker config dirs.
     pub fn with_daemon_dirs(mut self, dirs: &[String], resolve: Resolver<'_>) -> Self {
         self.daemon_dirs = dirs.iter().map(|d| configured(d, resolve)).collect();
         self
     }
 
-    /// Judging stack `stack`, against the images granted services of every
-    /// registered stack run.
     pub fn with_granted_images(mut self, stack: &str, images: Vec<GrantedImage>) -> Self {
         self.stack = stack.to_string();
         self.granted_images = images;
         self
     }
 
-    /// With the other registered stacks' `dirs` and granted bind paths.
     pub fn with_others(mut self, dirs: &[String], binds: &[String], resolve: Resolver<'_>) -> Self {
         let dirs: Vec<PathBuf> = dirs.iter().map(|d| configured(d, resolve)).collect();
         self.protected.extend(dirs.iter().cloned());
@@ -444,8 +352,6 @@ impl Roots {
         self
     }
 
-    /// With the writable bind `sources` of existing containers, each with
-    /// its container's name.
     pub fn with_container_binds(
         mut self,
         sources: &[(String, String)],
@@ -458,8 +364,6 @@ impl Roots {
         self
     }
 
-    /// With the stack's own compose file name, when it is not a conventional
-    /// one.
     pub fn with_compose_file(mut self, file: &str) -> Self {
         self.own_files.insert(file.to_string());
         self.own_files.insert(format!("{file}.bak"));
@@ -467,8 +371,6 @@ impl Roots {
     }
 }
 
-/// An admin-configured path, absolute without `..`: one that cannot be
-/// resolved is still judged as written.
 fn configured(r: &str, resolve: Resolver<'_>) -> PathBuf {
     resolve(Path::new(r)).unwrap_or_else(|_| PathBuf::from(r))
 }
@@ -483,9 +385,6 @@ fn has_dotdot(raw: &str) -> bool {
     raw.split('/').any(|seg| seg == "..")
 }
 
-/// `raw` as an absolute host path with symlinks resolved, or why it is
-/// refused. A path that cannot be resolved is refused, never judged as
-/// written.
 fn host_path(raw: &str, resolve: Resolver<'_>) -> std::result::Result<PathBuf, String> {
     if has_dotdot(raw) {
         return Err(format!("'{raw}' has a '..' component"));
@@ -496,24 +395,16 @@ fn host_path(raw: &str, resolve: Resolver<'_>) -> std::result::Result<PathBuf, S
     resolve(Path::new(raw)).map_err(|e| format!("'{raw}' cannot be resolved: {e}"))
 }
 
-/// Whether `raw` resolves inside the stack dir (`or_equal`: or is it).
 fn in_stack_dir(raw: &str, roots: &Roots, or_equal: bool, resolve: Resolver<'_>) -> bool {
     stack_path(raw, roots, or_equal, resolve).is_some()
 }
 
-/// `raw` resolved, when it lies inside the stack dir (`or_equal`: or is it).
-/// compose prints a literal `$` as `$$`.
 fn stack_path(raw: &str, roots: &Roots, or_equal: bool, resolve: Resolver<'_>) -> Option<PathBuf> {
     host_path(&raw.replace("$$", "$"), resolve)
         .ok()
         .filter(|p| p.starts_with(&roots.stack_dir) && (or_equal || *p != roots.stack_dir))
 }
 
-/// A bind source: free strictly inside the stack dir, but for orca's own
-/// files there; a grant anywhere else. Sources are resolved now and docker
-/// resolves them again at mount time, so a writable parent could redirect a
-/// bind: data roots are not exempt, and [`Collector::nesting`] refuses binds
-/// that nest.
 fn judge_source(p: &Path, raw: &str, roots: &Roots) -> Judgment {
     if let Some(r) = roots.protected.iter().find(|r| r.starts_with(p)) {
         return Judgment::Refuse(format!(
@@ -581,9 +472,6 @@ fn keys_outside<'a>(obj: &'a Value, known: &[&[&str]]) -> Vec<&'a str> {
         .unwrap_or_default()
 }
 
-/// A namespace key: values in `ok` pass, `host` needs the `host` grant,
-/// `container:`/`service:` the `shared` one (refused without one), and
-/// anything else is refused.
 struct Mode {
     key: &'static str,
     ok: &'static [&'static str],
@@ -639,26 +527,18 @@ fn namespace(value: &str, mode: &Mode) -> Judgment {
     Judgment::Refuse(format!("{}: {value} is not supported", mode.key))
 }
 
-/// What compose builds from when `build` names no Dockerfile.
 const DEFAULT_DOCKERFILE: &str = "Dockerfile";
 
 struct Collector<'a> {
     out: BTreeSet<Violation>,
-    /// Each service's image, for messages.
     images: &'a BTreeMap<String, String>,
     pins: &'a Pins,
-    /// Every resolved bind source and the services that use it.
     binds: Vec<(PathBuf, Vec<String>)>,
-    /// Every resolved build context and Dockerfile, with what it is and the
-    /// service that builds from it.
     builds: Vec<(PathBuf, String, String)>,
-    /// The project's own prefix for volume and network names.
     prefix: String,
 }
 
 impl Collector<'_> {
-    /// Record `judgment` for every service in `users` (or for the project
-    /// when none uses the setting).
     fn push(&mut self, users: &[&str], judgment: Judgment, detail: &str) {
         let allow = match judgment {
             Judgment::Ok => return,
@@ -670,7 +550,6 @@ impl Collector<'_> {
         self.add(users, allow, detail.to_string());
     }
 
-    /// Judge the bind source `raw` and remember it for [`nesting`](Self::nesting).
     fn bind(
         &mut self,
         users: &[&str],
@@ -679,7 +558,6 @@ impl Collector<'_> {
         roots: &Roots,
         resolve: Resolver<'_>,
     ) {
-        // compose prints a literal `$` as `$$`; the mount uses the literal.
         match host_path(&raw.replace("$$", "$"), resolve) {
             Ok(p) => {
                 let judgment = judge_source(&p, raw, roots);
@@ -691,17 +569,8 @@ impl Collector<'_> {
         }
     }
 
-    /// Refuse a bind that contains another bind of this stack, or nests with
-    /// one another stack holds a grant for: a container that can write the
-    /// outer one could swap a symlink in for the inner one before it is
-    /// mounted again. Equal sources are fine: a mount root cannot be replaced
-    /// from inside.
     fn nesting(&mut self, roots: &Roots) {
         let binds = std::mem::take(&mut self.binds);
-        // A build reads its context and Dockerfile from the host: if a
-        // container can write a bind that holds either, or one inside the
-        // context, it can swap in a symlink and the next build reads host
-        // files into the image.
         for (b, what, svc) in std::mem::take(&mut self.builds) {
             let nests = |p: &PathBuf| b.starts_with(p) || p.starts_with(&b);
             let hit = binds
@@ -759,8 +628,6 @@ impl Collector<'_> {
 
     fn add(&mut self, users: &[&str], allow: Option<String>, detail: String) {
         if users.is_empty() {
-            // A grant is per service, so a setting no service uses cannot
-            // get one.
             let detail = match allow {
                 Some(_) => format!("{detail} (declared but used by no service; remove it)"),
                 None => detail,
@@ -793,7 +660,6 @@ impl Collector<'_> {
     }
 }
 
-/// Services whose `field` refers to top-level entry `name`.
 fn users_of<'a>(cfg: &'a Value, field: &str, name: &str) -> Vec<&'a str> {
     let Some(services) = cfg.get("services").and_then(Value::as_object) else {
         return Vec::new();
@@ -812,8 +678,6 @@ fn users_of<'a>(cfg: &'a Value, field: &str, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// `v` serialized with object keys sorted at every level, so the digest does
-/// not depend on key order.
 fn canonical(v: &Value, out: &mut String) {
     match v {
         Value::Object(o) => {
@@ -844,9 +708,6 @@ fn canonical(v: &Value, out: &mut String) {
     }
 }
 
-/// Each service's definition digest over the user's own compose files'
-/// resolved config: the service with every key, the project name, and the
-/// top-level volumes, networks, secrets and configs it refers to.
 pub fn digests(cfg: &Value) -> BTreeMap<String, String> {
     let Some(services) = cfg.get("services").and_then(Value::as_object) else {
         return BTreeMap::new();
@@ -881,10 +742,6 @@ pub fn digests(cfg: &Value) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Every setting in the resolved config `cfg` that needs a grant or is
-/// refused outright, with grants bound to `pins`. A grantable setting of a
-/// service that builds its image, or whose image has no registry digest, is
-/// refused: nothing pins what that image holds.
 pub fn violations(
     cfg: &Value,
     pins: &Pins,
@@ -922,8 +779,6 @@ pub fn violations(
         .collect()
 }
 
-/// The services with a setting a grant could admit, whose images
-/// [`image_pins`] must look up.
 pub fn needing_grants(cfg: &Value, roots: &Roots, resolve: Resolver<'_>) -> BTreeSet<String> {
     raw_violations(cfg, &Pins::default(), roots, resolve)
         .into_iter()
@@ -1135,7 +990,6 @@ fn service(name: &str, svc: &Value, c: &mut Collector<'_>, roots: &Roots, resolv
     }
     for mode in MODES {
         let value = str_of(svc.get(mode.key));
-        // Any other network_mode joins the network it names directly.
         if mode.key == "network_mode"
             && !PLAIN_NETWORK_MODES.contains(&value)
             && value != "host"
@@ -1256,9 +1110,6 @@ fn service(name: &str, svc: &Value, c: &mut Collector<'_>, roots: &Roots, resolv
     }
 }
 
-/// Refuse a build that would tag an image a granted service runs, and any
-/// other stack naming one: building or pulling it under that name would
-/// change what the granted service runs.
 fn image_names(name: &str, svc: &Value, c: &mut Collector<'_>, roots: &Roots) {
     let builds = non_empty(svc.get("build"));
     let named: Vec<String> = std::iter::once(str_of(svc.get("image")))
@@ -1353,9 +1204,6 @@ fn build_section(
     }
 }
 
-/// Whether `grant` admits `allow` for `v`'s service, definition and image.
-/// Bind grants match by resolved path, so a grant written through a symlink
-/// still matches.
 fn admits(g: &Grant, v: &Violation, allow: &str, resolve: Resolver<'_>) -> bool {
     if g.service != v.service
         || v.definition.is_empty()
@@ -1379,8 +1227,6 @@ fn admits(g: &Grant, v: &Violation, allow: &str, resolve: Resolver<'_>) -> bool 
     }
 }
 
-/// Refuse `cfg` unless every violation is granted to its service,
-/// definition and image.
 pub fn check(
     cfg: &Value,
     pins: &Pins,
@@ -1431,12 +1277,6 @@ fn parse(raw: &str) -> Result<Value> {
     serde_json::from_str(raw).context("parsing `compose config --format json`")
 }
 
-/// `raw`, the resolved config of the stack dir `base`, with each service's
-/// env files read into its `environment` and `env_file` dropped, so the
-/// definition digest covers them and compose runs exactly what was checked.
-/// The files must lie inside `base` and are read from `dir` (the stack dir,
-/// or a restore's staging dir) without following symlinks. As in compose,
-/// `environment` wins over env files and later files over earlier ones.
 pub fn prepare(raw: &str, base: &Path, dir: &StackDir) -> Result<Value> {
     let mut cfg = parse(raw)?;
     let Some(services) = cfg.get_mut("services").and_then(Value::as_object_mut) else {
@@ -1482,8 +1322,6 @@ pub fn prepare(raw: &str, base: &Path, dir: &StackDir) -> Result<Value> {
                         e.key
                     );
                 }
-                // Escaped as compose prints `environment`, so a rerun reads
-                // it back verbatim.
                 env.insert(e.key, Value::String(e.value.replace('$', "$$")));
             }
         }
@@ -1495,11 +1333,6 @@ pub fn prepare(raw: &str, base: &Path, dir: &StackDir) -> Result<Value> {
     Ok(cfg)
 }
 
-/// Refuse a build context or Dockerfile reached through a symlink: each is
-/// opened component by component from the stack dir without following one.
-/// A path not lexically inside `base` is refused too, as the policy judges
-/// paths canonicalised and would accept an alias (`/proc/self/root/...`)
-/// this walk never opens.
 fn build_paths_unlinked(name: &str, build: &Value, base: &Path, dir: &StackDir) -> Result<()> {
     let inside = |p: &Path| {
         p.strip_prefix(base)
@@ -1521,8 +1354,6 @@ fn build_paths_unlinked(name: &str, build: &Value, base: &Path, dir: &StackDir) 
         "" => DEFAULT_DOCKERFILE.to_string(),
         d => d.replace("$$", "$"),
     };
-    // Joined to the context as written, not `dir`'s path: on restore `dir`
-    // is the staging dir and `base` the live one.
     let full = Path::new(&context).join(&dockerfile);
     let rel = inside(&full)
         .filter(|r| r.components().next().is_some())
@@ -1540,17 +1371,10 @@ fn build_paths_unlinked(name: &str, build: &Value, base: &Path, dir: &StackDir) 
     Ok(())
 }
 
-/// Whether a `local` volume's mount options `o` bind its `device`, a host
-/// path.
 fn mounts_device_as_bind(o: &str) -> bool {
     o.split(',').any(|o| matches!(o.trim(), "bind" | "rbind"))
 }
 
-/// The writable bind sources of every container on the host, running or
-/// stopped, with its name, when `cfg` builds an image: its binds, its
-/// volumes' sources and the devices of `local` volumes that bind one. Any
-/// of them can swap a symlink into a build path it nests with, whoever owns
-/// it. None without an engine, which leaves nothing to build with.
 async fn container_binds(
     docker: Option<&bollard::Docker>,
     cfg: &Value,
@@ -1584,8 +1408,6 @@ async fn container_binds(
             .or_else(|| c.id.clone())
             .unwrap_or_default();
         for m in c.mounts.iter().flatten().filter(|m| m.rw != Some(false)) {
-            // A volume's own source counts too: a driver plugin can mount a
-            // host path there, whatever it reports as its driver.
             if matches!(m.typ.as_deref(), Some("bind" | "volume")) {
                 out.extend(m.source.clone().map(|s| (s, name.clone())));
             }
@@ -1613,8 +1435,6 @@ async fn container_binds(
     Ok(out)
 }
 
-/// The registry identity of each of `services`' images, where it has one.
-/// With no engine, none has one.
 pub async fn image_pins(
     docker: Option<&bollard::Docker>,
     cfg: &Value,
@@ -1629,7 +1449,6 @@ pub async fn image_pins(
         if image.is_empty() {
             continue;
         }
-        // An image the engine cannot inspect has no digest to bind to.
         let Ok(info) = docker.inspect_image(&image).await else {
             continue;
         };
@@ -1656,8 +1475,6 @@ pub async fn image_pins(
     pins
 }
 
-/// Every image a granted service of a registered stack runs, `row`'s own
-/// grants as they are now included.
 fn granted_images(row: &StackRow, others: &[StackRow]) -> Vec<GrantedImage> {
     others
         .iter()
@@ -1672,8 +1489,6 @@ fn granted_images(row: &StackRow, others: &[StackRow]) -> Vec<GrantedImage> {
         .collect()
 }
 
-/// The daemon's home, `$DOCKER_CONFIG` and `~/.docker`. A home of `/` (a
-/// service with no real home) is left out: it would refuse every bind.
 fn daemon_dirs() -> Vec<String> {
     let below_root = |d: &String| Path::new(d).is_absolute() && Path::new(d).parent().is_some();
     let home = std::env::var("HOME").ok().filter(below_root);
@@ -1683,8 +1498,6 @@ fn daemon_dirs() -> Vec<String> {
         .collect()
 }
 
-/// The roots `row`, whose dir is `stack_dir`, is judged against, with every
-/// other registered stack's dir, bind grants and granted images.
 fn live_roots(row: &StackRow, stack_dir: &Path, stacks_roots: &[String]) -> Result<Roots> {
     let others: Vec<StackRow> = stacks::list()?
         .into_iter()
@@ -1709,10 +1522,6 @@ fn live_roots(row: &StackRow, stack_dir: &Path, stacks_roots: &[String]) -> Resu
     .with_granted_images(&row.name, granted_images(row, &others)))
 }
 
-/// Check `cfg`, the [`prepare`]d config of `row` whose dir is `stack_dir`,
-/// against the row's grants. `user_cfg` is that of the user's own files
-/// (without [`compose::ORCA_FILE`]), which definition digests come from.
-/// Returns what the grants were bound to.
 pub async fn check_stack(
     docker: Option<&bollard::Docker>,
     cfg: &Value,
@@ -1732,8 +1541,6 @@ pub async fn check_stack(
     Ok(pins)
 }
 
-/// The stack dir, opened under a stacks root, and the [`prepare`]d config of
-/// exactly `compose`'s files and of the user's own files among them.
 async fn resolved(
     row: &StackRow,
     compose: &Compose,
@@ -1758,7 +1565,6 @@ pub async fn user_cfg(row: &StackRow) -> Result<Value> {
     Ok(resolved(row, &compose).await?.3)
 }
 
-/// The config [`gate`] checked, which compose runs from.
 #[derive(Debug)]
 pub struct Checked {
     dir: PathBuf,
@@ -1771,7 +1577,6 @@ impl Checked {
         self.run(&[&["up", "-d"], services].concat()).await
     }
 
-    /// `up --no-start`.
     pub async fn create(&self, services: &[&str]) -> Result<String> {
         self.run(&[&["up", "--no-start"], services].concat()).await
     }
@@ -1784,9 +1589,6 @@ impl Checked {
         self.run(&["pull", "-q"]).await
     }
 
-    /// `compose <sub>` over the checked config, written into a fresh 0700
-    /// dir no one else can write. The config is already interpolated, so
-    /// the stack's `.env` is not read again.
     pub async fn run(&self, sub: &[&str]) -> Result<String> {
         let tmp = fsat::PrivateDir::new("orca-compose-")?;
         let file = tmp.write("config.json", self.config.as_bytes())?;
@@ -1825,8 +1627,6 @@ fn checked_args(project: &str, dir: &Path, file: &Path, sub: &[&str]) -> Vec<Str
     args
 }
 
-/// `cfg` as compose runs it: each service holding a grant runs its image by
-/// registry digest, so a tag moved after the check is never used.
 fn run_config(mut cfg: Value, grants: &[Grant], pins: &Pins) -> Value {
     for (name, pin) in &pins.images {
         if grants.iter().any(|g| &g.service == name)
@@ -1838,9 +1638,6 @@ fn run_config(mut cfg: Value, grants: &[Grant], pins: &Pins) -> Value {
     cfg
 }
 
-/// Refuse to run `compose` for `row` unless its stack dir is inside a stacks
-/// root and the config of exactly `compose`'s files passes [`check_stack`].
-/// Returns that config to run compose from.
 pub async fn gate(
     docker: Option<&bollard::Docker>,
     row: &StackRow,
@@ -1862,40 +1659,6 @@ pub async fn gate(
     })
 }
 
-/// What `row` runs now that needs a grant, for an admin to approve. Fails on
-/// anything no grant can admit.
-async fn current_grants(docker: Option<&bollard::Docker>, row: &StackRow) -> Result<Vec<Grant>> {
-    let allowed = crate::stacks::allowed_roots()?;
-    let compose = row.compose(&allowed)?;
-    let compose = if Path::new(&row.dir).join(compose::ORCA_FILE).is_file() {
-        compose.with_orca(&allowed)?
-    } else {
-        compose
-    };
-    let (dir, roots, cfg, user_cfg) = resolved(row, &compose).await?;
-    let roots = live_roots(row, dir.path(), &roots)?;
-    let resolve = &crate::lifecycle::resolve;
-    let pins = Pins {
-        definitions: digests(&user_cfg),
-        images: image_pins(docker, &cfg, &needing_grants(&cfg, &roots, resolve)).await,
-    };
-    let found = violations(&cfg, &pins, &roots, resolve);
-    let refused: Vec<String> = found
-        .iter()
-        .filter(|v| v.allow.is_none())
-        .map(|v| v.detail.clone())
-        .collect();
-    if !refused.is_empty() {
-        bail!(
-            "stack '{}' has settings no grant can admit: {}",
-            row.name,
-            refused.join("; ")
-        );
-    }
-    Ok(found.iter().filter_map(Violation::grant).collect())
-}
-
-/// A grant string `docker.stack_allow` accepts.
 fn validate_grant(grant: &str) -> Result<()> {
     if FIXED_GRANTS.contains(&grant) {
         return Ok(());
@@ -1939,10 +1702,6 @@ fn validate_grant(grant: &str) -> Result<()> {
     Ok(())
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// docker.stack_allow — grant a stack policy exceptions
-// ═══════════════════════════════════════════════════════════════════════════
-
 #[derive(
     Debug,
     Clone,
@@ -1958,768 +1717,86 @@ fn validate_grant(grant: &str) -> Result<()> {
 #[schemars(crate = "plugin_toolkit::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum AllowMode {
-    /// Add the `allow` grants to the current set.
     #[default]
     Add,
-    /// Remove the `allow` grants from the current set.
     Remove,
-    /// Replace the current set with `allow`.
     Replace,
 }
 
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackAllowArgs {
-    #[orca(
-        description = "Stack name. An unregistered one is adopted: registered at `dir` with its grants in one write, which needs `approveCurrent`."
-    )]
     #[arg(long)]
     pub name: String,
-    #[orca(
-        description = "The stack dir, inside a stacks root. Required to adopt; for a registered stack it must match, so a stack cannot be moved here."
-    )]
+
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub dir: Option<String>,
-    #[orca(
-        description = "The compose file name in `dir`, which must exist (default `docker-compose.yml`). For a registered stack it must match."
-    )]
+
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub file: Option<String>,
-    #[orca(
-        description = "Grants to add, remove or replace with (see `mode`), each `<service>|<image>|<definition>|<image digest>|<grant>`, the definition digest as the policy refusal or an `approveCurrent` dry run shows it. A grant is `privileged`, `pid:host`, `pid:shared`, `ipc:host`, `ipc:shared`, `network_mode:host`, `network_mode:shared`, `userns_mode:host`, `cgroup:host`, `security_opt`, `devices`, `volumes_from`, `cap_add:<CAP>`, `external_volume:<name>`, `network:<name>`, `network_driver:macvlan|ipvlan` or `bind:<absolute host path>`. Repeatable. Required unless `approveCurrent`; to read a stack's grants use `docker.stack_grants`."
-    )]
+
     #[arg(long = "allow")]
-    #[serde(default)]
+    #[orca(default)]
     pub allow: Option<Vec<String>>,
-    #[orca(
-        description = "How `allow` changes the current grants: `add` (default), `remove` or `replace`."
-    )]
+
     #[arg(long, value_enum)]
-    #[serde(default)]
+    #[orca(default)]
     pub mode: Option<AllowMode>,
-    #[orca(
-        description = "Confirms leaving the stack with no grants: needed by `replace` with an empty `allow` and by any change that removes every grant."
-    )]
+
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub revoke_all: bool,
-    #[orca(
-        description = "Add a grant for everything the stack's compose files on disk use now that needs one, each bound to its service's current definition, computed on the host that runs the call."
-    )]
+
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub approve_current: bool,
-    #[orca(
-        description = "Optional: a dry run's `after` list. When given, execute is refused if the result would differ from it."
-    )]
+
     #[arg(long = "item")]
-    #[serde(default)]
+    #[orca(default)]
     pub items: Vec<String>,
-    #[orca(description = "Return the plan and change nothing. Omitted, the change is applied.")]
+
     #[arg(long)]
-    #[serde(default, rename = "dryRun", alias = "dry_run")]
+    #[orca(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
 }
 
-#[orca_struct(rename_all = "camelCase")]
-pub struct DockerStackAllowOutput {
-    #[orca(description = "true: nothing was changed.")]
-    pub dry_run: bool,
-    pub name: String,
-    #[orca(
-        description = "`true`: the stack was not registered and is (or would be) registered by this call."
-    )]
-    pub adopted: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub normalized: Vec<String>,
-    pub before: Vec<String>,
-    pub after: Vec<String>,
-    #[orca(description = "Items in `after` and not in `before`.")]
-    pub added: Vec<String>,
-    #[orca(description = "Items in `before` and not in `after`.")]
-    pub removed: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub how_to_execute: Option<String>,
-}
-
-#[orca_tool(
-    id = "01a263f2-a81f-7189-99c0-3e0ac32dd4b1",
-    description = "[MUTATES STATE] Add, remove or replace the compose policy grants of a managed stack, each bound to a service and its resolved definition, or adopt an existing compose project as a stack together with its grants. Never starts or changes containers. Applies unless `dryRun` is set; the result always shows the before/after grant diff.",
-    domain = "docker",
-    verb = "stack_allow",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_allow(
-    args: DockerStackAllowArgs,
-    ctx: &ToolCtx,
-) -> Result<DockerStackAllowOutput> {
-    let args = DockerStackAllowArgs {
-        dry_run: args.dry_run || ctx.dry_run(),
-        ..args
-    };
-    execute::require_admin(ALLOW_TOOL, ctx)?;
-    let docker = &crate::registration::adapter()
-        .client()
-        .map_err(|e| anyhow!("{e}"))?;
-    stack_allow(args, docker).await
-}
-
-/// [`docker_stack_allow`] past the admin check, looking images up on
-/// `docker`.
-async fn stack_allow(
-    args: DockerStackAllowArgs,
-    docker: &bollard::Docker,
-) -> Result<DockerStackAllowOutput> {
-    stack_allow_from(args, docker, None, true).await
-}
-
-/// [`stack_allow`] adopting with `source`'s listed files, else the
-/// discovered project's; an adoption rewrites its compose files only with
-/// `normalize`.
-async fn stack_allow_from(
-    args: DockerStackAllowArgs,
-    docker: &bollard::Docker,
-    source: Option<&StackRow>,
-    normalize: bool,
-) -> Result<DockerStackAllowOutput> {
-    if args.allow.is_none() && !args.approve_current {
-        bail!(
-            "{ALLOW_TOOL}: needs `allow` or `approveCurrent`; to read a stack's grants use docker.stack_grants"
-        );
-    }
-    let mode = args.mode.unwrap_or_default();
-    let given = args
-        .allow
-        .iter()
-        .flatten()
-        .map(|g| g.parse::<Grant>())
-        .collect::<Result<Vec<_>>>()?;
-    if mode == AllowMode::Replace && given.is_empty() && !args.revoke_all {
-        bail!("{ALLOW_TOOL}: replacing the grants with an empty `allow` needs `revokeAll`");
-    }
-    let (mut row, adopted) = match stacks::get(&args.name)? {
-        Some(row) => {
-            refuse_move(&row, &args)?;
-            (row, false)
-        }
-        None => {
-            let mut row = adoptable(&args)?;
-            let found = match source {
-                Some(s) => Some(s.clone()),
-                None => stacks::discovered_here(&args.name).await,
-            };
-            stacks::carry_listed(&mut row, found.as_ref(), &crate::stacks::allowed_roots()?);
-            (row, true)
-        }
-    };
-    let mut after = match mode {
-        AllowMode::Replace => given,
-        AllowMode::Add => row.allow.iter().cloned().chain(given).collect(),
-        AllowMode::Remove => row
-            .allow
-            .iter()
-            .filter(|g| !given.contains(g))
-            .cloned()
-            .collect(),
-    };
-    if args.approve_current {
-        after.extend(current_grants(Some(docker), &row).await?);
-    }
-    after.sort();
-    after.dedup();
-    if after.is_empty() && !row.allow.is_empty() && !args.revoke_all {
-        bail!(
-            "{ALLOW_TOOL}: this would remove every grant of stack '{}'; pass `revokeAll` to confirm",
-            args.name
-        );
-    }
-    let show = |g: &[Grant]| g.iter().map(Grant::to_string).collect::<Vec<_>>();
-    let before = show(&row.allow);
-    let mut planned = show(&after);
-    // Confirming the adopted path too stops an execute from registering a
-    // dir no dry run showed, even when it needs no grant.
-    if adopted {
-        planned.push(adopt_item(&row));
-    }
-    let added = planned
-        .iter()
-        .filter(|g| !before.contains(g))
-        .cloned()
-        .collect();
-    let removed = before
-        .iter()
-        .filter(|g| !planned.contains(g))
-        .cloned()
-        .collect();
-    let normalize = if adopted && normalize {
-        Some(crate::normalize::plan_stack(&row, Some(docker), false).await)
-    } else {
-        None
-    };
-    let mut normalized = match &normalize {
-        Some(Ok(plan)) => plan.report(),
-        Some(Err(e)) => vec![format!("warning: normalize skipped: {e:#}")],
-        None => Vec::new(),
-    };
-    if args.dry_run {
-        return Ok(DockerStackAllowOutput {
-            dry_run: true,
-            name: args.name,
-            adopted,
-            normalized,
-            before,
-            after: planned,
-            added,
-            removed,
-            how_to_execute: Some(format!(
-                "re-invoke {ALLOW_TOOL} with the same arguments without `dryRun`; optionally pass `after` as `items` to refuse a stack that changed since"
-            )),
-        });
-    }
-    if !args.items.is_empty() {
-        let mut confirmed = args.items.clone();
-        confirmed.sort();
-        confirmed.dedup();
-        let mut sorted = planned.clone();
-        sorted.sort();
-        if confirmed != sorted {
-            bail!(
-                "{ALLOW_TOOL}: the grants to record differ from the confirmed items (the stack changed since the dry run?); re-run the dry run"
-            );
-        }
-    }
-    row.allow = after;
-    if adopted {
-        // Insert, not put: a stack registered under this name since the
-        // lookup fails the write instead of being overwritten.
-        stacks::store_new(&mut row).await?;
-    } else {
-        stacks::store(&mut row).await?;
-    }
-    if let Some(Ok(plan)) = &normalize
-        && let Err(e) = crate::normalize::write(&mut row, plan, Some(docker)).await
-    {
-        normalized.push(format!("warning: normalize not written: {e:#}"));
-    }
-    Ok(DockerStackAllowOutput {
-        dry_run: false,
-        name: args.name,
-        adopted,
-        normalized,
-        before,
-        after: planned,
-        added,
-        removed,
-        how_to_execute: None,
-    })
-}
-
-/// Adopt discovered `row` as `docker.stack_allow` does with `dir`, `file`
-/// and `approve_current`: the same policy checks, grants for what it runs now.
-pub async fn adopt(
-    row: &StackRow,
-    docker: &bollard::Docker,
-    dry_run: bool,
-    _admin: execute::Admin,
-) -> Result<DockerStackAllowOutput> {
-    stack_allow_from(
-        DockerStackAllowArgs {
-            name: row.name.clone(),
-            dir: Some(row.dir.clone()),
-            file: Some(row.file.clone()),
-            allow: None,
-            mode: None,
-            revoke_all: false,
-            approve_current: true,
-            items: Vec::new(),
-            dry_run,
-        },
-        docker,
-        Some(row),
-        false,
-    )
-    .await
-}
-
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackAdoptArgs {
-    #[orca(
-        description = "Return the plan and change nothing. Omitted, every adoptable stack is registered."
-    )]
     #[arg(long)]
-    #[serde(default, rename = "dryRun", alias = "dry_run")]
+    #[orca(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
 }
 
-#[orca_struct(rename_all = "camelCase")]
-pub struct AdoptRefusal {
-    pub name: String,
-    pub reason: String,
-}
-
-#[orca_struct(rename_all = "camelCase")]
-pub struct DockerStackAdoptOutput {
-    pub dry_run: bool,
-    pub adopted: Vec<DockerStackAllowOutput>,
-    pub refused: Vec<AdoptRefusal>,
-    #[orca(
-        description = "Stored compose project names of registered stacks, re-resolved; planned only on a dry run."
-    )]
-    pub backfill: stacks::Backfill,
-}
-
-#[orca_tool(
-    id = "01a263f2-a81f-7b38-99aa-ff6bec5d0b7b",
-    description = "[MUTATES STATE] Adopt every compose project discovered on this host as a registered stack, each through `docker.stack_allow` with `approveCurrent`, so the stack verbs can change it. A project that fails discovery or the policy checks is listed under `refused` with the reason. Never starts or changes containers or files; normalizing stays the stack `normalize` action. Applies unless `dryRun` is set.",
-    domain = "docker",
-    verb = "stack_adopt",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_adopt(
-    args: DockerStackAdoptArgs,
-    ctx: &ToolCtx,
-) -> Result<DockerStackAdoptOutput> {
-    let admin = execute::require_admin("docker.stack_adopt", ctx)?;
-    let docker = &crate::registration::adapter()
-        .client()
-        .map_err(|e| anyhow!("{e}"))?;
-    let dry_run = args.dry_run || ctx.dry_run();
-    let backfill = stacks::backfill_projects(dry_run).await?;
-    let found = stacks::discover(docker).await?;
-    Ok(DockerStackAdoptOutput {
-        backfill,
-        ..adopt_all(found, docker, dry_run, admin).await
-    })
-}
-
-pub async fn adopt_all(
-    found: Vec<stacks::Discovery>,
-    docker: &bollard::Docker,
-    dry_run: bool,
-    admin: execute::Admin,
-) -> DockerStackAdoptOutput {
-    let mut out = DockerStackAdoptOutput {
-        dry_run,
-        adopted: Vec::new(),
-        refused: Vec::new(),
-        backfill: stacks::Backfill::default(),
-    };
-    for d in found {
-        let refusal = |name: String, reason: String| AdoptRefusal { name, reason };
-        match d {
-            stacks::Discovery::Ok(p) => {
-                let row = StackRow::from(p);
-                match adopt(&row, docker, dry_run, admin).await {
-                    Ok(o) => out.adopted.push(o),
-                    Err(e) => out.refused.push(refusal(row.name, format!("{e:#}"))),
-                }
-            }
-            stacks::Discovery::Conflict { name, detail, .. } => {
-                out.refused.push(refusal(name, detail))
-            }
-            stacks::Discovery::Unreadable {
-                name, path, cause, ..
-            } => out
-                .refused
-                .push(refusal(name, format!("{}: {cause}", path.display()))),
-        }
-    }
-    out
-}
-
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackGrantsArgs {
-    #[orca(description = "Stack name.")]
     #[arg(long)]
     pub name: String,
 }
 
-#[orca_struct(rename_all = "camelCase")]
-pub struct DockerStackGrantsOutput {
-    pub name: String,
-    pub grants: Vec<String>,
-}
-
-#[orca_tool(
-    id = "01a263f2-a81f-7e84-a8de-cdb75c3f6d9f",
-    domain = "docker",
-    verb = "stack_grants",
-    role = "admin",
-    description = "List the compose policy grants of a managed stack. Changes nothing."
-)]
-async fn docker_stack_grants(
-    args: DockerStackGrantsArgs,
-    ctx: &ToolCtx,
-) -> Result<DockerStackGrantsOutput> {
-    execute::require_admin("docker.stack_grants", ctx)?;
-    stack_grants(args)
-}
-
-fn stack_grants(args: DockerStackGrantsArgs) -> Result<DockerStackGrantsOutput> {
-    let row = stacks::require(&args.name)?;
-    Ok(DockerStackGrantsOutput {
-        name: row.name,
-        grants: row.allow.iter().map(Grant::to_string).collect(),
-    })
-}
-
-/// The `after` item naming the compose file an adoption registers.
-fn adopt_item(row: &StackRow) -> String {
-    format!(
-        "{ADOPT_ITEM}{}",
-        Path::new(&row.dir).join(&row.file).display()
-    )
-}
-
-/// Refuse a `dir` or `file` that differs from registered `row`'s.
-fn refuse_move(row: &StackRow, args: &DockerStackAllowArgs) -> Result<()> {
-    let resolve = |p: &str| crate::lifecycle::resolve(Path::new(p)).ok();
-    if let Some(dir) = &args.dir
-        && dir != &row.dir
-        && resolve(dir).is_none_or(|d| resolve(&row.dir) != Some(d))
-    {
-        bail!(
-            "{ALLOW_TOOL}: stack '{}' is registered at {}, not {dir}; it cannot be moved here",
-            row.name,
-            row.dir
-        );
-    }
-    if let Some(file) = &args.file
-        && file != &row.file
-    {
-        bail!(
-            "{ALLOW_TOOL}: stack '{}' is registered with compose file {}, not {file}",
-            row.name,
-            row.file
-        );
-    }
-    Ok(())
-}
-
-/// The row adopting `args.name` would register: enabled, no grants yet, at
-/// `args.dir` inside a stacks root, its compose file a regular file there.
-fn adoptable(args: &DockerStackAllowArgs) -> Result<StackRow> {
-    if !args.approve_current {
-        bail!(
-            "{ALLOW_TOOL}: stack '{}' is not registered; adopting it needs `approveCurrent`",
-            args.name
-        );
-    }
-    let Some(dir) = &args.dir else {
-        bail!(
-            "{ALLOW_TOOL}: stack '{}' is not registered; adopting it needs `dir`",
-            args.name
-        );
-    };
-    let file = args
-        .file
-        .clone()
-        .unwrap_or_else(|| stacks::DEFAULT_COMPOSE_FILE.to_string());
-    stacks::check_file_name(&file)?;
-    let roots = crate::stacks::allowed_roots()?;
-    let dir = stacks::stack_dir_in_roots(dir, &roots)?;
-    stacks::check_dir_free(&args.name, &dir)?;
-    let path = dir.join(&file);
-    if !stacks::regular_file_in_roots(&path, &roots) {
-        bail!(
-            "{ALLOW_TOOL}: compose file {} is not a regular file",
-            path.display()
-        );
-    }
-    // compose reads these by path, following symlinks out of the stack dir.
-    for name in compose::OVERRIDE_FILES
-        .iter()
-        .chain(&[compose::ORCA_FILE, stacks::ENV_FILE])
-    {
-        let p = dir.join(name);
-        if std::fs::symlink_metadata(&p).is_ok() && !stacks::regular_file_in_roots(&p, &roots) {
-            bail!("{ALLOW_TOOL}: {} is not a regular file", p.display());
-        }
-    }
-    Ok(StackRow {
-        name: args.name.clone(),
-        dir: dir.to_string_lossy().into_owned(),
-        file,
-        enabled: true,
-        allow: Vec::new(),
-        files: Vec::new(),
-        env_files: Vec::new(),
-        project: None,
-    })
-}
-
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackAdoptContainerArgs {
-    #[orca(
-        description = "Name of the existing, unmanaged container (started by `docker run` or outside compose) to bring under orca management."
-    )]
     #[arg(long)]
     pub container: String,
-    #[orca(
-        description = "Compose file content for the new stack, written to `dir` and run in the container's place. Must pin `container_name:` to `container`'s name, or post-cutover verification fails even when the new stack comes up fine under a different name."
-    )]
+
     #[arg(long)]
     pub compose_yaml: String,
-    #[orca(
-        description = "The new stack's dir, inside a stacks root (see `docker.stack_allow`'s `dir`); refused when it already exists."
-    )]
+
     #[arg(long)]
     pub dir: String,
-    #[orca(
-        description = "Return the plan and change nothing. Omitted, the container is stopped and removed, and the new stack started in its place."
-    )]
+
     #[arg(long)]
-    #[serde(default, rename = "dryRun", alias = "dry_run")]
+    #[orca(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
-}
-
-#[orca_struct(rename_all = "camelCase")]
-pub struct DockerStackAdoptContainerOutput {
-    #[orca(description = "true: nothing was changed; everything below is the plan.")]
-    pub dry_run: bool,
-    pub container: String,
-    #[orca(
-        description = "`container`'s image before cutover; execute verifies the replacement container ends up on this same image."
-    )]
-    pub image: String,
-    pub container_running: bool,
-    pub name: String,
-    pub dir: String,
-    pub file: String,
-    #[orca(
-        description = "Set once the stack is registered, with the grants its compose file needed (see `docker.stack_allow`'s output). Unset on a dry run: those grants are computed from the compose file on disk, which a dry run never writes."
-    )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allow: Option<DockerStackAllowOutput>,
-    pub stopped_container: bool,
-    pub started_stack: bool,
-    pub new_container_running: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub how_to_execute: Option<String>,
-}
-
-/// The dir `docker.stack_adopt_container` would write `compose_yaml` to:
-/// resolved inside a stacks root (the same validation `docker.stack_allow`
-/// does for an unregistered adopt's `dir`), and refused when anything is
-/// there already.
-fn free_stack_dir(dir: &str) -> Result<(PathBuf, String, PathBuf)> {
-    let roots = crate::stacks::allowed_roots()?;
-    let resolved = stacks::stack_dir_in_roots(dir, &roots)?;
-    let file = stacks::DEFAULT_COMPOSE_FILE.to_string();
-    let path = resolved.join(&file);
-    if std::fs::symlink_metadata(&resolved).is_ok() {
-        bail!(
-            "{ADOPT_CONTAINER_TOOL}: stack dir {} already exists",
-            resolved.display()
-        );
-    }
-    Ok((resolved, file, path))
-}
-
-/// Writes `compose_yaml` as `file` in a freshly created `dir` (refusing a
-/// dir or file that is there already, even one created after
-/// [`free_stack_dir`] checked), then registers `name` as `docker.stack_allow`
-/// does for an unregistered adopt with `approve_current`: its grants are
-/// whatever the compose file just written needs.
-async fn write_and_register(
-    name: &str,
-    compose_yaml: &str,
-    dir: &Path,
-    file: &str,
-    docker: &bollard::Docker,
-    admin: execute::Admin,
-) -> Result<(StackRow, DockerStackAllowOutput)> {
-    let roots = crate::stacks::allowed_roots()?;
-    let opened = StackDir::open(&dir.to_string_lossy(), &roots, true)
-        .with_context(|| format!("creating stack dir {}", dir.display()))?
-        .ok_or_else(|| anyhow!("stack dir {} could not be created", dir.display()))?;
-    {
-        use std::io::Write;
-        let mut f = fsat::open_at(
-            opened.fd(),
-            file,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-            0o644,
-        )
-        .with_context(|| {
-            format!(
-                "compose file {} already exists",
-                opened.path().join(file).display()
-            )
-        })?;
-        f.write_all(compose_yaml.as_bytes())
-            .and_then(|()| f.sync_all())
-            .with_context(|| format!("writing {}", opened.path().join(file).display()))?;
-    }
-    let row = StackRow {
-        name: name.to_string(),
-        dir: dir.to_string_lossy().into_owned(),
-        file: file.to_string(),
-        enabled: true,
-        allow: Vec::new(),
-        files: Vec::new(),
-        env_files: Vec::new(),
-        project: None,
-    };
-    let allow = adopt(&row, docker, false, admin).await.with_context(|| {
-        format!(
-            "compose file already written to {}; registering '{name}' failed",
-            dir.display()
-        )
-    })?;
-    Ok((row, allow))
-}
-
-#[orca_tool(
-    id = "01a263f2-a81f-7fd5-b41f-313dba80c2f1",
-    description = "[MUTATES STATE] Bring an unmanaged container (started by `docker run` or outside compose) under orca management: write `composeYaml` to a new stack dir, register it as `docker.stack_allow` does for an unregistered adopt with `approveCurrent`, then stop and remove `container` and run `docker compose up -d` in its place. Verifies the replacement container is running on `container`'s original image. Applies unless `dryRun` is set, which leaves `container`, the filesystem and the registry untouched and does not show the grants the stack would need, since those are computed from the compose file once it exists on disk.",
-    domain = "docker",
-    verb = "stack_adopt_container",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_adopt_container(
-    args: DockerStackAdoptContainerArgs,
-    ctx: &ToolCtx,
-) -> Result<DockerStackAdoptContainerOutput> {
-    let dry_run = args.dry_run || ctx.dry_run();
-    let admin = execute::require_admin(ADOPT_CONTAINER_TOOL, ctx)?;
-    let docker = &crate::registration::adapter()
-        .client()
-        .map_err(|e| anyhow!("{e}"))?;
-    stack_adopt_container(args, dry_run, docker, admin).await
-}
-
-async fn stack_adopt_container(
-    args: DockerStackAdoptContainerArgs,
-    dry_run: bool,
-    docker: &bollard::Docker,
-    admin: execute::Admin,
-) -> Result<DockerStackAdoptContainerOutput> {
-    let name = container_inspect::parse_name(&args.container)?;
-    let (dir, file, path) = free_stack_dir(&args.dir)?;
-    stacks::check_dir_free(&name, &dir)?;
-
-    let opts = bollard::query_parameters::InspectContainerOptionsBuilder::new().build();
-    let before = match docker.inspect_container(&name, Some(opts)).await {
-        Ok(c) => c,
-        Err(bollard::errors::Error::DockerResponseServerError {
-            status_code: 404, ..
-        }) => bail!("{ADOPT_CONTAINER_TOOL}: no container named '{name}'"),
-        Err(e) => bail!("{ADOPT_CONTAINER_TOOL}: inspect container {name}: {e}"),
-    };
-    let image = before
-        .config
-        .as_ref()
-        .and_then(|c| c.image.clone())
-        .unwrap_or_default();
-    let container_running = before
-        .state
-        .as_ref()
-        .and_then(|s| s.running)
-        .unwrap_or(false);
-
-    if dry_run {
-        return Ok(DockerStackAdoptContainerOutput {
-            dry_run: true,
-            container: name.clone(),
-            image,
-            container_running,
-            name: name.clone(),
-            dir: dir.to_string_lossy().into_owned(),
-            file,
-            allow: None,
-            stopped_container: false,
-            started_stack: false,
-            new_container_running: false,
-            how_to_execute: Some(format!(
-                "re-invoke {ADOPT_CONTAINER_TOOL} with the same arguments without `dryRun`; it writes `composeYaml` to {}, registers '{name}' with the grants its compose file needs, then stops and removes '{name}' and runs `docker compose up -d` there",
-                path.display()
-            )),
-        });
-    }
-
-    let (row, allow) =
-        write_and_register(&name, &args.compose_yaml, &dir, &file, docker, admin).await?;
-
-    let delete_args = container_delete::DockerContainerDeleteArgs {
-        id: before.id.clone().unwrap_or_default(),
-        force: true,
-        dry_run: false,
-    };
-    container_delete::apply(docker, &delete_args)
-        .await
-        .with_context(|| {
-            format!(
-                "stack '{name}' is already registered at {} with its compose file written; the old container has not been changed; fix the problem and run it manually",
-                dir.display()
-            )
-        })?;
-
-    if let Err(e) = ownership::up(&row, &[]).await {
-        bail!(
-            "{ADOPT_CONTAINER_TOOL}: container '{name}' was stopped and removed, but `docker compose up -d` failed: {e:#}; no replacement container is running — the stack is registered at {}, run it manually once fixed",
-            dir.display()
-        );
-    }
-
-    let opts = bollard::query_parameters::InspectContainerOptionsBuilder::new().build();
-    let after = docker
-        .inspect_container(&name, Some(opts))
-        .await
-        .with_context(|| {
-            format!(
-                "container '{name}' was stopped and removed and the new stack was started, but it could not be inspected afterward",
-            )
-        })?;
-    let new_image = after
-        .config
-        .as_ref()
-        .and_then(|c| c.image.clone())
-        .unwrap_or_default();
-    let new_running = after
-        .state
-        .as_ref()
-        .and_then(|s| s.running)
-        .unwrap_or(false);
-    if !new_running {
-        bail!(
-            "{ADOPT_CONTAINER_TOOL}: container '{name}' was stopped and removed and the new stack was started, but the replacement container is not running (image {new_image})"
-        );
-    }
-    if new_image != image {
-        bail!(
-            "{ADOPT_CONTAINER_TOOL}: container '{name}' was stopped and removed and the new stack was started and is running, but on image '{new_image}', not the original '{image}'"
-        );
-    }
-
-    Ok(DockerStackAdoptContainerOutput {
-        dry_run: false,
-        container: name.clone(),
-        image,
-        container_running,
-        name,
-        dir: dir.to_string_lossy().into_owned(),
-        file,
-        allow: Some(allow),
-        stopped_container: true,
-        started_stack: true,
-        new_container_running: true,
-        how_to_execute: None,
-    })
 }
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
-    use plugin_toolkit::contract::OrcaToolDef;
+
     use plugin_toolkit::serde_json::json;
 
-    /// Lexical resolution: no filesystem, `..` refused as the real one does.
     fn lexical(p: &Path) -> Result<PathBuf> {
         if !p.is_absolute() || p.components().any(|c| c == Component::ParentDir) {
             bail!("'{}' cannot be resolved", p.display());
@@ -2796,7 +1873,6 @@ mod tests {
     const IMAGE_DIGEST: &str =
         "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    /// `c`'s definitions, with every service's image pulled from a registry.
     fn pins(c: &Value) -> Pins {
         Pins {
             definitions: digests(c),
@@ -2818,7 +1894,6 @@ mod tests {
         }
     }
 
-    /// The grant of `allow` to `svc` as it is in `c`.
     fn grant_of(c: &Value, svc: &str, allow: &str) -> String {
         let image = c["services"][svc]["image"].as_str().unwrap_or("none");
         format!("{svc}|{image}|{}|{IMAGE_DIGEST}|{allow}", digests(c)[svc])
@@ -3389,1248 +2464,6 @@ mod tests {
         }
     }
 
-    /// A registered runtime whose stacks root is `root`, and the stack `web`
-    /// in it with `yaml` on disk.
-    fn registered(root: &Path, yaml: &str) -> StackRow {
-        let dir = unregistered(root, yaml);
-        let row = StackRow {
-            name: "web".into(),
-            dir: dir.to_string_lossy().into_owned(),
-            file: "compose.yaml".into(),
-            enabled: true,
-            allow: Vec::new(),
-            files: Vec::new(),
-            env_files: Vec::new(),
-            project: None,
-        };
-        stacks::put(&row).unwrap();
-        row
-    }
-
-    /// A registered runtime whose stacks root is `root`, and the dir `web`
-    /// in it with `yaml` on disk as `compose.yaml`, registered as no stack.
-    fn unregistered(root: &Path, yaml: &str) -> PathBuf {
-        let args = crate::tools::DockerCreateArgs {
-            name: "local".into(),
-            socket_path: None,
-            host: None,
-            url: None,
-            stacks_root: Some(root.to_string_lossy().into_owned()),
-            data_roots: Vec::new(),
-            discovery_roots: Vec::new(),
-            registries: Vec::new(),
-            routes: Vec::new(),
-            dry_run: false,
-        };
-        plugin_toolkit::reactor::block_on(crate::tools::docker_create(
-            args,
-            &crate::test_support::admin(),
-        ))
-        .unwrap();
-        let dir = root.join("web");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("compose.yaml"), yaml).unwrap();
-        dir
-    }
-
-    fn allow(
-        docker: &bollard::Docker,
-        approve_current: bool,
-        items: Vec<String>,
-        execute: bool,
-    ) -> Result<DockerStackAllowOutput> {
-        let args = DockerStackAllowArgs {
-            name: "web".into(),
-            dir: None,
-            file: None,
-            allow: None,
-            mode: None,
-            revoke_all: false,
-            approve_current,
-            items,
-            dry_run: !execute,
-        };
-        plugin_toolkit::reactor::block_on(stack_allow(args, docker))
-    }
-
-    /// An engine that knows `x:1` with `repo_digests`.
-    fn engine(repo_digests: &[&str]) -> crate::test_engine::FakeEngine {
-        let body = json!({"Id": "sha256:1", "RepoDigests": repo_digests}).to_string();
-        crate::test_engine::FakeEngine::routed(vec![
-            crate::test_engine::Route::new("GET", "/images/x:1/json", 200, body.clone()),
-            crate::test_engine::Route::new("GET", "/images/x%3A1/json", 200, body),
-        ])
-    }
-
-    const PULLED: &str = "registry.example/x@sha256:1111111111111111111111111111111111111111111111111111111111111111";
-    const REPUSHED: &str = "registry.example/x@sha256:2222222222222222222222222222222222222222222222222222222222222222";
-
-    #[test]
-    fn the_deploy_gate_checks_every_listed_file() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            let mut row = registered(&root, "services:\n  app:\n    image: x:1\n");
-            let dir = PathBuf::from(&row.dir);
-            row.files = vec![
-                dir.join("compose.yaml").to_string_lossy().into_owned(),
-                dir.join("extra.yaml").to_string_lossy().into_owned(),
-            ];
-            stacks::put(&row).unwrap();
-            let roots = crate::tools::stacks_roots().unwrap();
-            for (extra, want) in [
-                (
-                    "services:\n  sidecar:\n    image: y:1\n    privileged: true\n",
-                    "privileged: true",
-                ),
-                (
-                    "services:\n  sidecar:\n    image: y:1\n    volumes: [\"/etc:/host-etc\"]\n",
-                    "/etc",
-                ),
-            ] {
-                std::fs::write(dir.join("extra.yaml"), extra).unwrap();
-                let err = plugin_toolkit::reactor::block_on(row.write_checked(
-                    Some("services:\n  app:\n    image: x:1\n"),
-                    None,
-                    &roots,
-                    Some(&docker),
-                ))
-                .unwrap_err();
-                assert!(format!("{err:#}").contains(want), "{extra}: {err:#}");
-            }
-        });
-    }
-
-    #[test]
-    fn an_env_payload_is_refused_when_the_listed_env_files_leave_out_dot_env() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        crate::test_support::with_db(|| {
-            let mut row = registered(&root, "services:\n  app:\n    image: x:1\n");
-            let dir = PathBuf::from(&row.dir);
-            std::fs::write(dir.join("prod.env"), "A=1\n").unwrap();
-            row.files = vec![dir.join("compose.yaml").to_string_lossy().into_owned()];
-            row.env_files = vec![dir.join("prod.env").to_string_lossy().into_owned()];
-            let roots = crate::tools::stacks_roots().unwrap();
-            let err = plugin_toolkit::reactor::block_on(row.write_checked(
-                None,
-                Some("A=2\n"),
-                &roots,
-                None,
-            ))
-            .unwrap_err();
-            assert!(format!("{err:#}").contains("prod.env"), "{err:#}");
-            assert!(!dir.join(".env").exists());
-        });
-    }
-
-    #[test]
-    fn real_compose_config_feeds_profiles_env_files_and_dotdot_binds_to_the_policy() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            let row = registered(&root, "services:\n  app:\n    image: x:1\n");
-            let roots = crate::tools::stacks_roots().unwrap();
-            for (yaml, want) in [
-                (
-                    "services:\n  app:\n    image: x:1\n  debug:\n    image: y:1\n    profiles: [debug]\n    privileged: true\n",
-                    "debug (y:1): privileged: true",
-                ),
-                (
-                    "services:\n  app:\n    image: x:1\n    volumes: [\"/mnt/../:/host\"]\n",
-                    "'..'",
-                ),
-                (
-                    "services:\n  app:\n    image: x:1\n    env_file: [/etc/hosts]\n",
-                    "env_file /etc/hosts",
-                ),
-                (
-                    "services:\n  app:\n    image: x:1\n    volumes: [\"./compose.yaml:/c.yaml\"]\n",
-                    "own compose or .env",
-                ),
-            ] {
-                let err = plugin_toolkit::reactor::block_on(row.write_checked(
-                    Some(yaml),
-                    None,
-                    &roots,
-                    Some(&docker),
-                ))
-                .unwrap_err();
-                assert!(format!("{err:#}").contains(want), "{yaml}: {err:#}");
-            }
-            assert_eq!(
-                std::fs::read_to_string(root.join("web/compose.yaml")).unwrap(),
-                "services:\n  app:\n    image: x:1\n",
-                "nothing refused was written"
-            );
-        });
-    }
-
-    #[test]
-    fn on_disk_settings_run_only_once_approved_and_only_while_unchanged() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let pulled = engine(&[PULLED]);
-        let docker = pulled.client();
-        crate::test_support::with_db(|| {
-            let host = "services:\n  app:\n    image: x:1\n    network_mode: host\n";
-            let row = registered(&root, host);
-            let compose = row
-                .compose(&crate::stacks::allowed_roots().unwrap())
-                .unwrap();
-            let err =
-                plugin_toolkit::reactor::block_on(gate(Some(&docker), &row, &compose)).unwrap_err();
-            assert!(err.to_string().contains("|network_mode:host'"), "{err}");
-
-            let plan = allow(&docker, true, Vec::new(), false).unwrap();
-            assert_eq!(plan.after.len(), 1);
-            assert!(
-                plan.after[0].starts_with("app|x:1|sha256:")
-                    && plan.after[0].ends_with("|sha256:1111111111111111111111111111111111111111111111111111111111111111|network_mode:host"),
-                "{:?}",
-                plan.after
-            );
-            let wrong = vec![plan.after[0].replace("network_mode:host", "privileged")];
-            let err = allow(&docker, true, wrong, true).unwrap_err().to_string();
-            assert!(err.contains("differ from the confirmed items"), "{err}");
-            assert!(stacks::require("web").unwrap().allow.is_empty());
-            let done = allow(&docker, true, Vec::new(), true).unwrap();
-            assert_eq!(done.after, plan.after);
-            assert_eq!(done.added, plan.after);
-            let row = stacks::require("web").unwrap();
-            let checked =
-                plugin_toolkit::reactor::block_on(gate(Some(&docker), &row, &compose)).unwrap();
-            assert!(
-                checked.config.contains(PULLED),
-                "a granted service runs its image by digest: {}",
-                checked.config
-            );
-
-            let roots = crate::tools::stacks_roots().unwrap();
-            for changed in [
-                host.replace("x:1", "evil:1"),
-                format!("{host}    command: [sh, -c, evil]\n"),
-            ] {
-                let err = plugin_toolkit::reactor::block_on(row.write_checked(
-                    Some(&changed),
-                    None,
-                    &roots,
-                    Some(&docker),
-                ))
-                .unwrap_err();
-                assert!(err.to_string().contains("network_mode: host"), "{err}");
-            }
-
-            let repushed = engine(&[REPUSHED]);
-            let err =
-                plugin_toolkit::reactor::block_on(gate(Some(&repushed.client()), &row, &compose))
-                    .unwrap_err();
-            assert!(
-                err.to_string().contains("image changed upstream")
-                    && err.to_string().contains("approveCurrent"),
-                "{err}"
-            );
-            let built = engine(&[]);
-            let built = built.client();
-            let err =
-                plugin_toolkit::reactor::block_on(gate(Some(&built), &row, &compose)).unwrap_err();
-            assert!(err.to_string().contains("no registry digest"), "{err}");
-            let err = allow(&built, true, Vec::new(), false)
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("no registry digest"), "{err}");
-        });
-    }
-
-    /// Adopting `web` at `dir` by approving what it runs now.
-    fn adopt(
-        docker: &bollard::Docker,
-        dir: Option<&Path>,
-        items: Vec<String>,
-        execute: bool,
-    ) -> Result<DockerStackAllowOutput> {
-        let args = DockerStackAllowArgs {
-            name: "web".into(),
-            dir: dir.map(|d| d.to_string_lossy().into_owned()),
-            file: Some("compose.yaml".into()),
-            allow: None,
-            mode: None,
-            revoke_all: false,
-            approve_current: true,
-            items,
-            dry_run: !execute,
-        };
-        plugin_toolkit::reactor::block_on(stack_allow(args, docker))
-    }
-
-    #[test]
-    fn approving_an_unregistered_stack_registers_it_with_its_grants_on_execute() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let pulled = engine(&[PULLED]);
-        let docker = pulled.client();
-        crate::test_support::with_db(|| {
-            let dir = unregistered(
-                &root,
-                "services:\n  app:\n    image: x:1\n    network_mode: host\n    volumes: [\"/srv/media:/media\"]\n    environment:\n      TZ: UTC\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n",
-            );
-            let plan = adopt(&docker, Some(&dir), Vec::new(), false).unwrap();
-            assert!(plan.dry_run && plan.adopted && plan.before.is_empty());
-            let adopt_item = format!("adopt:{}", dir.join("compose.yaml").display());
-            assert_eq!(plan.after.len(), 3, "{:?}", plan.after);
-            assert!(
-                plan.after.iter().any(|g| g.ends_with("|bind:/srv/media"))
-                    && plan.after.iter().any(|g| g.ends_with("|network_mode:host"))
-                    && plan.after.contains(&adopt_item),
-                "{:?}",
-                plan.after
-            );
-            assert!(
-                stacks::get("web").unwrap().is_none(),
-                "a dry run writes nothing"
-            );
-
-            let done = adopt(&docker, Some(&dir), plan.after.clone(), true).unwrap();
-            assert!(!done.dry_run && done.adopted);
-            let row = stacks::require("web").unwrap();
-            assert_eq!(row.dir, dir.to_string_lossy());
-            assert_eq!(row.file, "compose.yaml");
-            assert!(row.enabled);
-            let grants: Vec<String> = plan
-                .after
-                .iter()
-                .filter(|i| **i != adopt_item)
-                .cloned()
-                .collect();
-            let unbound = |g: &str| {
-                let mut f: Vec<&str> = g.split('|').collect();
-                f.remove(2);
-                f.join("|")
-            };
-            assert_eq!(
-                row.allow
-                    .iter()
-                    .map(|g| unbound(&g.to_string()))
-                    .collect::<Vec<_>>(),
-                grants.iter().map(|g| unbound(g)).collect::<Vec<_>>()
-            );
-            assert_eq!(plan.normalized, ["app: container_name=web"]);
-            assert_eq!(done.normalized, plan.normalized);
-            assert!(
-                row.read_compose(&crate::stacks::allowed_roots().unwrap())
-                    .unwrap()
-                    .contains("container_name: \"web\"")
-            );
-            let compose = row
-                .compose(&crate::stacks::allowed_roots().unwrap())
-                .unwrap();
-            plugin_toolkit::reactor::block_on(gate(Some(&docker), &row, &compose)).unwrap();
-
-            let again = adopt(&docker, Some(&dir), Vec::new(), false).unwrap();
-            assert!(!again.adopted, "a registered stack is not adopted again");
-        });
-    }
-
-    fn admin() -> execute::Admin {
-        execute::verified_admin("test", Some(&crate::test_support::caller("admin"))).unwrap()
-    }
-
-    #[test]
-    fn stack_adopt_refuses_a_non_admin_caller() {
-        crate::test_support::with_db(|| {
-            for ctx in crate::test_support::non_admins() {
-                let err = plugin_toolkit::reactor::block_on(docker_stack_adopt(
-                    DockerStackAdoptArgs { dry_run: true },
-                    &ctx,
-                ))
-                .unwrap_err()
-                .to_string();
-                crate::test_support::assert_admin_refusal(&err);
-            }
-            assert!(stacks::list().unwrap().is_empty());
-        });
-    }
-
-    #[test]
-    fn stack_adopt_container_refuses_a_dir_outside_the_stacks_roots() {
-        crate::test_support::with_db(|| {
-            let root = tempfile::tempdir().unwrap();
-            let root = root.path().canonicalize().unwrap();
-            // Registers a runtime whose stacks root is `root`; the `web`
-            // dir it writes is unused here.
-            unregistered(&root, "services: {}\n");
-            let outside = tempfile::tempdir().unwrap();
-            let dir = outside.path().join("new-stack");
-            let err = free_stack_dir(&dir.to_string_lossy()).unwrap_err();
-            assert!(
-                err.to_string().contains("outside the stacks roots"),
-                "{err}"
-            );
-        });
-    }
-
-    #[test]
-    fn stack_adopt_container_refuses_a_dir_already_on_disk() {
-        crate::test_support::with_db(|| {
-            let root = tempfile::tempdir().unwrap();
-            let root = root.path().canonicalize().unwrap();
-            unregistered(&root, "services: {}\n");
-            let err = free_stack_dir(&root.join("web").to_string_lossy()).unwrap_err();
-            assert!(err.to_string().contains("already exists"), "{err}");
-        });
-    }
-
-    fn adopt_container_engine(
-        container: &str,
-        image: &str,
-        running: bool,
-    ) -> crate::test_engine::FakeEngine {
-        crate::test_engine::FakeEngine::routed(vec![crate::test_engine::Route::new(
-            "GET",
-            format!("/containers/{container}/json"),
-            200,
-            json!({
-                "Id": "abc123",
-                "Name": format!("/{container}"),
-                "State": { "Running": running },
-                "Config": { "Image": image },
-            })
-            .to_string(),
-        )])
-    }
-
-    #[test]
-    fn stack_adopt_container_dry_run_plans_without_writing_or_touching_the_container() {
-        crate::test_support::with_db(|| {
-            let root = tempfile::tempdir().unwrap();
-            let root = root.path().canonicalize().unwrap();
-            unregistered(&root, "services: {}\n");
-            let dir = root.join("new-stack");
-            let fake = adopt_container_engine("legacy", "nginx:1", true);
-            let docker = fake.client();
-            let args = DockerStackAdoptContainerArgs {
-                container: "legacy".into(),
-                compose_yaml: "services:\n  app:\n    image: nginx:1\n".into(),
-                dir: dir.to_string_lossy().into_owned(),
-                dry_run: true,
-            };
-            let out = plugin_toolkit::reactor::block_on(stack_adopt_container(
-                args,
-                true,
-                &docker,
-                admin(),
-            ))
-            .unwrap();
-            assert!(out.dry_run);
-            assert!(out.container_running);
-            assert_eq!(out.image, "nginx:1");
-            assert!(out.allow.is_none());
-            assert!(!out.stopped_container && !out.started_stack && !out.new_container_running);
-            assert!(out.how_to_execute.is_some());
-            assert!(!dir.exists(), "a dry run writes nothing");
-            assert!(
-                stacks::get("legacy").unwrap().is_none(),
-                "a dry run registers nothing"
-            );
-            assert!(fake.paths("DELETE").is_empty());
-        });
-    }
-
-    #[test]
-    fn write_and_register_writes_the_compose_file_and_registers_its_grants() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let pulled = engine(&[PULLED]);
-        let docker = pulled.client();
-        crate::test_support::with_db(|| {
-            unregistered(&root, "services: {}\n");
-            let dir = root.join("legacy");
-            let yaml = "services:\n  app:\n    image: x:1\n    network_mode: host\n";
-            let (row, allow) = plugin_toolkit::reactor::block_on(write_and_register(
-                "legacy",
-                yaml,
-                &dir,
-                stacks::DEFAULT_COMPOSE_FILE,
-                &docker,
-                admin(),
-            ))
-            .unwrap();
-            assert!(allow.adopted && !allow.dry_run);
-            assert!(
-                allow
-                    .after
-                    .iter()
-                    .any(|g| g.ends_with("|network_mode:host")),
-                "{:?}",
-                allow.after
-            );
-            assert_eq!(row.dir, dir.to_string_lossy());
-            assert!(dir.join(stacks::DEFAULT_COMPOSE_FILE).is_file());
-            let stored = stacks::require("legacy").unwrap();
-            assert_eq!(stored.dir, row.dir);
-            assert!(!stored.allow.is_empty());
-
-            let err = plugin_toolkit::reactor::block_on(write_and_register(
-                "legacy2",
-                yaml,
-                &dir,
-                stacks::DEFAULT_COMPOSE_FILE,
-                &docker,
-                admin(),
-            ))
-            .unwrap_err();
-            assert!(err.to_string().contains("already exists"), "{err}");
-        });
-    }
-
-    #[test]
-    fn stack_adopt_container_reports_the_registered_stack_when_the_old_container_wont_delete() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        // No DELETE route: removing the old container 404s, so the cutover
-        // fails right after the stack is registered.
-        let fake = crate::test_engine::FakeEngine::routed(vec![crate::test_engine::Route::new(
-            "GET",
-            "/containers/legacy/json",
-            200,
-            json!({
-                "Id": "abc123",
-                "Name": "/legacy",
-                "State": { "Running": true },
-                "Config": { "Image": "x:1" },
-            })
-            .to_string(),
-        )]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            unregistered(&root, "services: {}\n");
-            let dir = root.join("new-stack");
-            let args = DockerStackAdoptContainerArgs {
-                container: "legacy".into(),
-                compose_yaml: "services:\n  app:\n    image: x:1\n".into(),
-                dir: dir.to_string_lossy().into_owned(),
-                dry_run: false,
-            };
-            let err = plugin_toolkit::reactor::block_on(stack_adopt_container(
-                args,
-                false,
-                &docker,
-                admin(),
-            ))
-            .unwrap_err();
-            let msg = format!("{err:#}");
-            assert!(
-                msg.contains("already registered")
-                    && msg.contains(&dir.display().to_string())
-                    && msg.contains("compose file written"),
-                "{msg}"
-            );
-            assert!(
-                dir.join(stacks::DEFAULT_COMPOSE_FILE).is_file(),
-                "the compose file stays on disk"
-            );
-            assert!(
-                stacks::require("legacy").is_ok(),
-                "the stack stays registered"
-            );
-        });
-    }
-
-    /// A real container started by `docker run`, removed on drop. `None`
-    /// when no daemon answers or `image` could not be started without
-    /// pulling (keeps the real-cutover tests network-free).
-    struct RealContainer {
-        name: String,
-    }
-
-    impl RealContainer {
-        fn start(name: &str, image: &str, cmd: &[&str]) -> Option<Self> {
-            let mut args = vec!["run", "-d", "--name", name, image];
-            args.extend_from_slice(cmd);
-            let ok = std::process::Command::new(crate::resolve_docker_bin())
-                .args(&args)
-                .output()
-                .is_ok_and(|o| o.status.success());
-            if !ok {
-                eprintln!("skipped: could not start a real '{image}' container");
-                return None;
-            }
-            Some(Self { name: name.into() })
-        }
-    }
-
-    impl Drop for RealContainer {
-        fn drop(&mut self) {
-            drop(
-                std::process::Command::new(crate::resolve_docker_bin())
-                    .args(["rm", "-f", &self.name])
-                    .output(),
-            );
-        }
-    }
-
-    /// A client for the real local daemon, or `None` when none answers; the
-    /// real-cutover tests fall back to skipping rather than failing without
-    /// docker actually running.
-    fn real_docker() -> Option<bollard::Docker> {
-        let docker = bollard::Docker::connect_with_local_defaults().ok()?;
-        plugin_toolkit::reactor::block_on(docker.version())
-            .ok()
-            .map(|_| docker)
-    }
-
-    fn unique_name(tag: &str) -> String {
-        format!(
-            "orca-adopt-test-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        )
-    }
-
-    #[test]
-    fn stack_adopt_container_executes_the_real_cutover() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let Some(docker) = real_docker() else {
-            eprintln!("skipped: no reachable docker daemon");
-            return;
-        };
-        let name = unique_name("cutover");
-        let Some(_container) = RealContainer::start(&name, "alpine:3", &["sleep", "300"]) else {
-            return;
-        };
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        crate::test_support::with_db(|| {
-            unregistered(&root, "services: {}\n");
-            let dir = root.join("adopted");
-            let compose_yaml = format!(
-                "services:\n  app:\n    image: alpine:3\n    container_name: {name}\n    command: [\"sleep\", \"300\"]\n"
-            );
-            let args = DockerStackAdoptContainerArgs {
-                container: name.clone(),
-                compose_yaml,
-                dir: dir.to_string_lossy().into_owned(),
-                dry_run: false,
-            };
-            let out = plugin_toolkit::reactor::block_on(stack_adopt_container(
-                args,
-                false,
-                &docker,
-                admin(),
-            ))
-            .unwrap();
-            assert!(!out.dry_run);
-            assert!(out.stopped_container && out.started_stack && out.new_container_running);
-            assert_eq!(out.image, "alpine:3");
-            assert!(out.allow.is_some());
-            assert!(dir.join(stacks::DEFAULT_COMPOSE_FILE).is_file());
-            assert_eq!(stacks::require(&name).unwrap().dir, dir.to_string_lossy());
-        });
-    }
-
-    #[test]
-    fn stack_adopt_container_refuses_a_cutover_whose_replacement_does_not_stay_up() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let Some(docker) = real_docker() else {
-            eprintln!("skipped: no reachable docker daemon");
-            return;
-        };
-        let name = unique_name("exits");
-        let Some(_container) = RealContainer::start(&name, "alpine:3", &["sleep", "300"]) else {
-            return;
-        };
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        crate::test_support::with_db(|| {
-            unregistered(&root, "services: {}\n");
-            let dir = root.join("adopted");
-            // Exits immediately, so the replacement never stays up.
-            let compose_yaml = format!(
-                "services:\n  app:\n    image: alpine:3\n    container_name: {name}\n    command: [\"true\"]\n"
-            );
-            let args = DockerStackAdoptContainerArgs {
-                container: name.clone(),
-                compose_yaml,
-                dir: dir.to_string_lossy().into_owned(),
-                dry_run: false,
-            };
-            let err = plugin_toolkit::reactor::block_on(stack_adopt_container(
-                args,
-                false,
-                &docker,
-                admin(),
-            ))
-            .unwrap_err();
-            let msg = format!("{err:#}");
-            assert!(
-                msg.contains("replacement container is not running"),
-                "{msg}"
-            );
-            assert!(
-                stacks::require(&name).is_ok(),
-                "the stack stays registered for a manual fix"
-            );
-        });
-    }
-
-    #[test]
-    fn stack_adopt_container_is_admin_only() {
-        crate::test_support::with_db(|| {
-            for ctx in crate::test_support::non_admins() {
-                let args = DockerStackAdoptContainerArgs {
-                    container: "legacy".into(),
-                    compose_yaml: "services: {}\n".into(),
-                    dir: "/opt/stacks/new-stack".into(),
-                    dry_run: true,
-                };
-                let err =
-                    plugin_toolkit::reactor::block_on(docker_stack_adopt_container(args, &ctx))
-                        .unwrap_err()
-                        .to_string();
-                crate::test_support::assert_admin_refusal(&err);
-            }
-            assert!(stacks::list().unwrap().is_empty());
-        });
-    }
-
-    #[test]
-    fn adopt_all_registers_discovered_stacks_and_lists_refusals() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[PULLED]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            let dir = unregistered(&root, "services:\n  app:\n    image: x:1\n");
-            let found = || {
-                vec![
-                    stacks::Discovery::Ok(stacks::DiscoveredProject {
-                        name: "web".into(),
-                        dir: dir.clone(),
-                        files: vec![dir.join("compose.yaml")],
-                        env_files: Vec::new(),
-                        problems: Vec::new(),
-                    }),
-                    stacks::Discovery::Ok(stacks::DiscoveredProject {
-                        name: "outside".into(),
-                        dir: PathBuf::from("/nonexistent/outside"),
-                        files: vec![PathBuf::from("/nonexistent/outside/compose.yaml")],
-                        env_files: Vec::new(),
-                        problems: Vec::new(),
-                    }),
-                    stacks::Discovery::Unreadable {
-                        name: "locked".into(),
-                        dir: PathBuf::from("/x"),
-                        path: PathBuf::from("/x"),
-                        cause: "no config_files label".into(),
-                        running: true,
-                    },
-                ]
-            };
-            let plan =
-                plugin_toolkit::reactor::block_on(adopt_all(found(), &docker, true, admin()));
-            assert!(plan.dry_run);
-            assert_eq!(plan.adopted.len(), 1);
-            assert!(stacks::get("web").unwrap().is_none());
-            let done =
-                plugin_toolkit::reactor::block_on(adopt_all(found(), &docker, false, admin()));
-            assert!(done.adopted[0].adopted && !done.adopted[0].dry_run);
-            let web = stacks::require("web").unwrap();
-            assert_eq!(web.dir, dir.to_string_lossy());
-            assert_eq!(web.files, [dir.join("compose.yaml").to_string_lossy()]);
-            assert_eq!(
-                std::fs::read_to_string(dir.join("compose.yaml")).unwrap(),
-                "services:\n  app:\n    image: x:1\n",
-                "adoption rewrites no compose file"
-            );
-            let refused: Vec<&str> = done.refused.iter().map(|r| r.name.as_str()).collect();
-            assert_eq!(refused, ["outside", "locked"]);
-            assert!(stacks::get("outside").unwrap().is_none());
-            assert_eq!(done.refused[1].reason, "/x: no config_files label");
-        });
-    }
-
-    #[test]
-    fn adopting_confirms_the_dir_and_file_even_with_no_grants() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[PULLED]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            let dir = unregistered(&root, "services:\n  app:\n    image: x:1\n");
-            let other = root.join("other");
-            std::fs::create_dir(&other).unwrap();
-            std::fs::write(
-                other.join("compose.yaml"),
-                "services:\n  app:\n    image: x:1\n",
-            )
-            .unwrap();
-            let plan = adopt(&docker, Some(&dir), Vec::new(), false).unwrap();
-            assert_eq!(
-                plan.after,
-                [format!("adopt:{}", dir.join("compose.yaml").display())]
-            );
-            let err = adopt(&docker, Some(&other), plan.after.clone(), true)
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("differ from the confirmed items"), "{err}");
-            assert!(stacks::get("web").unwrap().is_none());
-            adopt(&docker, Some(&dir), plan.after, true).unwrap();
-            assert_eq!(stacks::require("web").unwrap().dir, dir.to_string_lossy());
-        });
-    }
-
-    #[test]
-    fn adopting_refuses_a_dir_overlapping_another_stack_or_its_bind_grants() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            unregistered(&root, "services: {}\n");
-            for dir in crate::test_support::overlapping_dirs(&root) {
-                let args = DockerStackAllowArgs {
-                    name: "other".into(),
-                    dir: Some(dir.to_string_lossy().into_owned()),
-                    file: Some("compose.yaml".into()),
-                    allow: None,
-                    mode: None,
-                    revoke_all: false,
-                    approve_current: true,
-                    items: Vec::new(),
-                    dry_run: true,
-                };
-                let err = plugin_toolkit::reactor::block_on(stack_allow(args, &docker))
-                    .unwrap_err()
-                    .to_string();
-                assert!(err.contains("overlaps"), "{}: {err}", dir.display());
-            }
-            assert!(stacks::get("other").unwrap().is_none());
-        });
-    }
-
-    #[test]
-    fn adopting_refuses_a_symlinked_override_orca_or_env_file() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let target = outside.path().join("evil.yaml");
-        std::fs::write(&target, "services: {}\n").unwrap();
-        let fake = engine(&[]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            let dir = unregistered(&root, "services: {}\n");
-            for name in [
-                "compose.override.yaml",
-                compose::ORCA_FILE,
-                stacks::ENV_FILE,
-            ] {
-                let link = dir.join(name);
-                std::os::unix::fs::symlink(&target, &link).unwrap();
-                let err = adopt(&docker, Some(&dir), Vec::new(), false)
-                    .unwrap_err()
-                    .to_string();
-                assert!(
-                    err.contains(&format!("{} is not a regular file", link.display())),
-                    "{err}"
-                );
-                std::fs::remove_file(&link).unwrap();
-            }
-            assert!(stacks::get("web").unwrap().is_none());
-        });
-    }
-
-    #[test]
-    fn adopting_accepts_a_compose_file_symlinked_inside_the_stacks_root() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[PULLED]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            let dir = unregistered(&root, "");
-            let shared = root.join("shared");
-            std::fs::create_dir(&shared).unwrap();
-            std::fs::write(
-                shared.join("compose.yaml"),
-                "services:\n  app:\n    image: x:1\n",
-            )
-            .unwrap();
-            std::fs::remove_file(dir.join("compose.yaml")).unwrap();
-            std::os::unix::fs::symlink(shared.join("compose.yaml"), dir.join("compose.yaml"))
-                .unwrap();
-            let out = adopt(&docker, Some(&dir), Vec::new(), false).unwrap();
-            assert!(out.adopted && out.dry_run);
-        });
-    }
-
-    #[test]
-    fn an_unregistered_stack_no_grant_can_admit_is_not_adopted() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[PULLED]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            let dir = unregistered(
-                &root,
-                "services:\n  app:\n    image: x:1\n    volumes: [\"./compose.yaml:/c.yaml\"]\n",
-            );
-            for execute in [false, true] {
-                let err = adopt(&docker, Some(&dir), Vec::new(), execute)
-                    .unwrap_err()
-                    .to_string();
-                assert!(err.contains("no grant can admit"), "{err}");
-            }
-            assert!(stacks::get("web").unwrap().is_none());
-        });
-    }
-
-    #[test]
-    fn adopting_needs_approve_current_a_dir_in_a_stacks_root_and_its_compose_file() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let outside = outside.path().canonicalize().unwrap();
-        std::fs::write(outside.join("compose.yaml"), "services: {}\n").unwrap();
-        let fake = engine(&[]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            let dir = unregistered(&root, "services:\n  app:\n    image: x:1\n");
-            let err = adopt(&docker, None, Vec::new(), false)
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("needs `dir`"), "{err}");
-            let err = adopt(&docker, Some(&outside), Vec::new(), false)
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("outside the stacks roots"), "{err}");
-            let empty = root.join("empty");
-            std::fs::create_dir(&empty).unwrap();
-            let err = adopt(&docker, Some(&empty), Vec::new(), false)
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("is not a regular file"), "{err}");
-            let args = DockerStackAllowArgs {
-                name: "web".into(),
-                dir: Some(dir.to_string_lossy().into_owned()),
-                file: Some("compose.yaml".into()),
-                allow: Some(Vec::new()),
-                mode: None,
-                revoke_all: false,
-                approve_current: false,
-                items: Vec::new(),
-                dry_run: false,
-            };
-            let err = plugin_toolkit::reactor::block_on(stack_allow(args, &docker))
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("needs `approveCurrent`"), "{err}");
-            assert!(stacks::list().unwrap().is_empty());
-        });
-    }
-
-    fn grant_str(allow: &str) -> String {
-        format!("app|x:1|sha256:{}|{IMAGE_DIGEST}|{allow}", "a".repeat(64))
-    }
-
-    fn change(
-        docker: &bollard::Docker,
-        allow: Option<&[&str]>,
-        mode: Option<AllowMode>,
-        revoke_all: bool,
-        execute: bool,
-    ) -> Result<DockerStackAllowOutput> {
-        let args = DockerStackAllowArgs {
-            name: "web".into(),
-            dir: None,
-            file: None,
-            allow: allow.map(|a| a.iter().map(|g| grant_str(g)).collect()),
-            mode,
-            revoke_all,
-            approve_current: false,
-            items: Vec::new(),
-            dry_run: !execute,
-        };
-        plugin_toolkit::reactor::block_on(stack_allow(args, docker))
-    }
-
-    fn granted() -> Vec<String> {
-        stacks::require("web")
-            .unwrap()
-            .allow
-            .iter()
-            .map(Grant::to_string)
-            .collect()
-    }
-
-    #[test]
-    fn stack_allow_never_clears_grants_by_omission() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            registered(&root, "services:\n  app:\n    image: x:1\n");
-            change(
-                &docker,
-                Some(&["privileged", "devices"]),
-                Some(AllowMode::Replace),
-                false,
-                true,
-            )
-            .unwrap();
-            let both = granted();
-            assert_eq!(both.len(), 2);
-            for execute in [false, true] {
-                let err = change(&docker, None, None, false, execute)
-                    .unwrap_err()
-                    .to_string();
-                assert!(err.contains("docker.stack_grants"), "{err}");
-                let err = change(&docker, Some(&[]), Some(AllowMode::Replace), false, execute)
-                    .unwrap_err()
-                    .to_string();
-                assert!(err.contains("revokeAll"), "{err}");
-                let err = change(
-                    &docker,
-                    Some(&["privileged", "devices"]),
-                    Some(AllowMode::Remove),
-                    false,
-                    execute,
-                )
-                .unwrap_err()
-                .to_string();
-                assert!(err.contains("revokeAll"), "{err}");
-            }
-            assert_eq!(granted(), both);
-            let read = stack_grants(DockerStackGrantsArgs { name: "web".into() }).unwrap();
-            assert_eq!(read.grants, both);
-            let done = change(&docker, Some(&[]), Some(AllowMode::Replace), true, true).unwrap();
-            assert_eq!(done.removed, both);
-            assert!(granted().is_empty());
-        });
-    }
-
-    #[test]
-    fn stack_allow_adds_and_removes_single_grants_and_plans_the_diff() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            registered(&root, "services:\n  app:\n    image: x:1\n");
-            change(&docker, Some(&["privileged"]), None, false, true).unwrap();
-            assert_eq!(granted(), [grant_str("privileged")]);
-
-            let plan = change(&docker, Some(&["devices"]), None, false, false).unwrap();
-            assert!(plan.dry_run);
-            assert_eq!(plan.before, [grant_str("privileged")]);
-            assert_eq!(plan.added, [grant_str("devices")]);
-            assert!(plan.removed.is_empty());
-            assert_eq!(
-                granted(),
-                [grant_str("privileged")],
-                "a dry run writes nothing"
-            );
-            change(
-                &docker,
-                Some(&["devices"]),
-                Some(AllowMode::Add),
-                false,
-                true,
-            )
-            .unwrap();
-            assert_eq!(granted().len(), 2);
-
-            let plan = change(
-                &docker,
-                Some(&["privileged"]),
-                Some(AllowMode::Remove),
-                false,
-                false,
-            )
-            .unwrap();
-            assert_eq!(plan.removed, [grant_str("privileged")]);
-            assert_eq!(plan.after, [grant_str("devices")]);
-            assert!(plan.added.is_empty());
-            change(
-                &docker,
-                Some(&["privileged"]),
-                Some(AllowMode::Remove),
-                false,
-                true,
-            )
-            .unwrap();
-            assert_eq!(granted(), [grant_str("devices")]);
-
-            let done = change(
-                &docker,
-                Some(&["security_opt"]),
-                Some(AllowMode::Replace),
-                false,
-                true,
-            )
-            .unwrap();
-            assert_eq!(done.removed, [grant_str("devices")]);
-            assert_eq!(done.added, [grant_str("security_opt")]);
-            assert_eq!(granted(), [grant_str("security_opt")]);
-        });
-    }
-
-    #[test]
-    fn stack_allow_cannot_move_a_registered_stack() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            let row = registered(&root, "services:\n  app:\n    image: x:1\n");
-            let other = root.join("other");
-            std::fs::create_dir(&other).unwrap();
-            std::fs::write(other.join("compose.yaml"), "services: {}\n").unwrap();
-            let call = |dir: &str, file: &str| {
-                let args = DockerStackAllowArgs {
-                    name: "web".into(),
-                    dir: Some(dir.into()),
-                    file: Some(file.into()),
-                    allow: Some(Vec::new()),
-                    mode: None,
-                    revoke_all: false,
-                    approve_current: false,
-                    items: Vec::new(),
-                    dry_run: false,
-                };
-                plugin_toolkit::reactor::block_on(stack_allow(args, &docker))
-            };
-            let err = call(&other.to_string_lossy(), "compose.yaml")
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("cannot be moved here"), "{err}");
-            let err = call(&row.dir, "docker-compose.yml")
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("registered with compose file"), "{err}");
-            let row_now = stacks::require("web").unwrap();
-            assert_eq!(row_now.dir, row.dir);
-            assert_eq!(row_now.file, row.file);
-            let same = call(&format!("{}/", row.dir), "compose.yaml").unwrap();
-            assert!(!same.adopted);
-        });
-    }
-
-    #[test]
-    fn compose_runs_the_config_that_was_checked_not_the_file_on_disk_now() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            let row = registered(&root, "services:\n  app:\n    image: x:1\n");
-            std::fs::write(root.join("web/.env"), "IMG=y:2\n").unwrap();
-            let compose = row
-                .compose(&crate::stacks::allowed_roots().unwrap())
-                .unwrap();
-            let checked =
-                plugin_toolkit::reactor::block_on(gate(Some(&docker), &row, &compose)).unwrap();
-            std::fs::write(
-                root.join("web/compose.yaml"),
-                "services:\n  app:\n    image: ${IMG}\n    privileged: true\n",
-            )
-            .unwrap();
-            let ran =
-                plugin_toolkit::reactor::block_on(checked.run(&["config", "--format", "json"]))
-                    .unwrap();
-            let cfg: Value = serde_json::from_str(&ran).unwrap();
-            assert_eq!(cfg["services"]["app"]["image"], "x:1", "{ran}");
-            assert!(cfg["services"]["app"].get("privileged").is_none(), "{ran}");
-            assert_eq!(cfg["name"], "web");
-        });
-    }
-
-    #[test]
-    fn literal_dollars_stay_literal_through_the_checked_run() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            let row = registered(
-                &root,
-                "services:\n  app:\n    image: x:1\n    command: [echo, \"a$$b\"]\n    labels:\n      l: \"c$$d\"\n    environment:\n      E: \"e$$f\"\n    volumes: [\"./d$$x:/x\"]\n",
-            );
-            let compose = row
-                .compose(&crate::stacks::allowed_roots().unwrap())
-                .unwrap();
-            let (_, _, cfg, _) =
-                plugin_toolkit::reactor::block_on(resolved(&row, &compose)).unwrap();
-            let checked =
-                plugin_toolkit::reactor::block_on(gate(Some(&docker), &row, &compose)).unwrap();
-            let ran =
-                plugin_toolkit::reactor::block_on(checked.run(&["config", "--format", "json"]))
-                    .unwrap();
-            let ran: Value = serde_json::from_str(&ran).unwrap();
-            for (path, want) in [
-                ("/services/app/command/1", "a$$b"),
-                ("/services/app/labels/l", "c$$d"),
-                ("/services/app/environment/E", "e$$f"),
-            ] {
-                assert_eq!(ran.pointer(path), cfg.pointer(path), "{path}");
-                assert_eq!(
-                    ran.pointer(path).and_then(Value::as_str),
-                    Some(want),
-                    "{path}"
-                );
-            }
-            let source = |c: &Value| c.pointer("/services/app/volumes/0/source").cloned();
-            assert_eq!(source(&ran), source(&cfg));
-            assert!(source(&ran).unwrap().as_str().unwrap().ends_with("/d$$x"));
-        });
-    }
-
     #[test]
     fn a_build_cannot_read_through_a_bind_or_a_grant() {
         let stack = |svcs: Value| json!({"name": "web", "services": svcs});
@@ -4820,149 +2653,6 @@ mod tests {
         assert_eq!(cfg["services"]["app"]["environment"]["A"], "1");
     }
 
-    /// Gate a stack whose `b` builds from `web/proj/src` against an engine
-    /// answering `routes`; `routes` gets the path of `web/proj`.
-    fn gate_build_over_proj(
-        routes: impl FnOnce(&str) -> Vec<crate::test_engine::Route>,
-    ) -> Option<Result<Checked>> {
-        if !crate::test_support::have_compose() {
-            return None;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let (gated, _) = crate::test_support::with_db(|| {
-            let row = registered(
-                &root,
-                "services:\n  b:\n    image: y:1\n    build: ./proj/src\n",
-            );
-            std::fs::create_dir_all(root.join("web/proj/src")).unwrap();
-            std::fs::write(root.join("web/proj/src/Dockerfile"), "FROM x\n").unwrap();
-            let compose = row
-                .compose(&crate::stacks::allowed_roots().unwrap())
-                .unwrap();
-            let fake = crate::test_engine::FakeEngine::routed(routes(
-                &root.join("web/proj").to_string_lossy(),
-            ));
-            let docker = fake.client();
-            plugin_toolkit::reactor::block_on(gate(Some(&docker), &row, &compose))
-        });
-        Some(gated)
-    }
-
-    fn containers_route(mounts: Value) -> crate::test_engine::Route {
-        let body = json!([{"Id": "abc", "Names": ["/web-a-1"], "Mounts": mounts}]);
-        crate::test_engine::Route::new("GET", "/containers/json", 200, body.to_string())
-    }
-
-    #[test]
-    fn a_build_cannot_read_through_a_writable_bind_an_existing_container_holds() {
-        let Some(gated) = gate_build_over_proj(|proj| {
-            vec![containers_route(
-                json!([{"Type": "bind", "Source": proj, "Destination": "/p", "RW": true}]),
-            )]
-        }) else {
-            return;
-        };
-        let err = gated.unwrap_err().to_string();
-        assert!(
-            err.contains("a writable bind of container web-a-1"),
-            "{err}"
-        );
-        gate_build_over_proj(|proj| {
-            vec![containers_route(
-                json!([{"Type": "bind", "Source": proj, "Destination": "/p", "RW": false}]),
-            )]
-        })
-        .unwrap()
-        .unwrap();
-    }
-
-    #[test]
-    fn a_build_cannot_read_through_a_volume_an_existing_container_holds_that_binds() {
-        let volume = |name: &str, options: Value| {
-            crate::test_engine::Route::new(
-                "GET",
-                format!("/volumes/{name}"),
-                200,
-                json!({"Name": name, "Driver": "local", "Mountpoint": "/var/lib/docker/volumes/x/_data",
-                    "Labels": {}, "Scope": "local", "Options": options})
-                .to_string(),
-            )
-        };
-        let mount = |name: &str| {
-            json!([{"Type": "volume", "Name": name, "Source": "/var/lib/docker/volumes/x/_data",
-                "Destination": "/v", "Driver": "local", "RW": true}])
-        };
-        let Some(gated) = gate_build_over_proj(|proj| {
-            vec![
-                containers_route(mount("bound")),
-                volume(
-                    "bound",
-                    json!({"type": "none", "o": "rw,rbind", "device": proj}),
-                ),
-            ]
-        }) else {
-            return;
-        };
-        let err = gated.unwrap_err().to_string();
-        assert!(
-            err.contains("a writable bind of container web-a-1"),
-            "{err}"
-        );
-        gate_build_over_proj(|_| {
-            vec![containers_route(mount("plain")), volume("plain", json!({}))]
-        })
-        .unwrap()
-        .unwrap();
-        let err = gate_build_over_proj(|_| vec![containers_route(mount("gone"))])
-            .unwrap()
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("inspecting volume gone"), "{err}");
-    }
-
-    #[test]
-    fn a_build_cannot_read_through_a_volume_a_driver_plugin_mounts_from_a_host_path() {
-        let held = |driver: &'static str, source: String| {
-            let mount = json!([{"Type": "volume", "Name": "v", "Source": source,
-                "Destination": "/v", "Driver": driver, "RW": true}]);
-            let volume = json!({"Name": "v", "Driver": driver, "Mountpoint": source,
-                "Labels": {}, "Scope": "local", "Options": {}});
-            vec![
-                containers_route(mount),
-                crate::test_engine::Route::new("GET", "/volumes/v", 200, volume.to_string()),
-            ]
-        };
-        let Some(gated) = gate_build_over_proj(|proj| held("local-persist", proj.to_string()))
-        else {
-            return;
-        };
-        let err = gated.unwrap_err().to_string();
-        assert!(
-            err.contains("a writable bind of container web-a-1"),
-            "{err}"
-        );
-        gate_build_over_proj(|_| held("local", "/var/lib/docker/volumes/v/_data".into()))
-            .unwrap()
-            .unwrap();
-    }
-
-    #[test]
-    fn a_build_is_refused_when_the_containers_cannot_be_listed() {
-        let Some(gated) = gate_build_over_proj(|_| {
-            vec![crate::test_engine::Route::new(
-                "GET",
-                "/containers/json",
-                500,
-                r#"{"message":"boom"}"#,
-            )]
-        }) else {
-            return;
-        };
-        let err = gated.unwrap_err().to_string();
-        assert!(err.contains("listing containers"), "{err}");
-    }
-
     #[test]
     fn a_build_without_a_dockerfile_key_uses_and_checks_the_default() {
         let outside = |p: &Path| -> Result<PathBuf> {
@@ -5053,75 +2743,6 @@ mod tests {
         let err = refused(&c);
         assert!(err.contains("|bind:/srv/a$b'"), "{err}");
         grants(&c, &["bind:/srv/a$b"]).unwrap();
-    }
-
-    #[test]
-    fn env_files_are_read_into_the_checked_config_and_its_digest() {
-        if !crate::test_support::have_compose() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let fake = engine(&[]);
-        let docker = fake.client();
-        crate::test_support::with_db(|| {
-            let row = registered(
-                &root,
-                "services:\n  app:\n    image: x:1\n    env_file: [app.env]\n    environment:\n      B: own\n",
-            );
-            std::fs::write(root.join("web/app.env"), "A='pa$s'\nB=file\n").unwrap();
-            let compose = row
-                .compose(&crate::stacks::allowed_roots().unwrap())
-                .unwrap();
-            let (dir, _, cfg, _) =
-                plugin_toolkit::reactor::block_on(resolved(&row, &compose)).unwrap();
-            let app = &cfg["services"]["app"];
-            assert!(app.get("env_file").is_none(), "{app}");
-            assert_eq!(app["environment"]["A"], "pa$$s");
-            assert_eq!(app["environment"]["B"], "own", "environment wins");
-            let before = digests(&cfg)["app"].clone();
-
-            let checked =
-                plugin_toolkit::reactor::block_on(gate(Some(&docker), &row, &compose)).unwrap();
-            std::fs::write(root.join("web/app.env"), "A=changed\nB=file\n").unwrap();
-            let ran =
-                plugin_toolkit::reactor::block_on(checked.run(&["config", "--format", "json"]))
-                    .unwrap();
-            assert!(ran.contains("pa$$s") && !ran.contains("changed"), "{ran}");
-            let (_, _, cfg, _) =
-                plugin_toolkit::reactor::block_on(resolved(&row, &compose)).unwrap();
-            assert_ne!(
-                digests(&cfg)["app"],
-                before,
-                "the digest covers env file contents"
-            );
-
-            let outside = tempfile::tempdir().unwrap();
-            std::fs::write(outside.path().join("secrets"), "S=x\n").unwrap();
-            std::fs::remove_file(root.join("web/app.env")).unwrap();
-            std::os::unix::fs::symlink(outside.path().join("secrets"), root.join("web/app.env"))
-                .unwrap();
-            let raw = format!(
-                r#"{{"name":"web","services":{{"app":{{"image":"x:1","env_file":[{{"path":"{}/app.env"}}]}}}}}}"#,
-                dir.path().display()
-            );
-            assert!(
-                prepare(&raw, dir.path(), &dir).is_err(),
-                "a symlink is not followed"
-            );
-            std::fs::remove_file(root.join("web/app.env")).unwrap();
-            std::fs::write(root.join("web/app.env"), "OK='${HOME}'\nBAD=${HOME}/x\n").unwrap();
-            let raw = format!(
-                r#"{{"name":"web","services":{{"app":{{"image":"x:1","env_file":[{{"path":"{}/app.env"}}]}}}}}}"#,
-                dir.path().display()
-            );
-            let err = prepare(&raw, dir.path(), &dir).unwrap_err().to_string();
-            assert!(err.contains("sets BAD from a variable"), "{err}");
-            let raw =
-                r#"{"name":"web","services":{"app":{"image":"x:1","env_file":["/etc/hosts"]}}}"#;
-            let err = prepare(raw, dir.path(), &dir).unwrap_err().to_string();
-            assert!(err.contains("not inside the stack dir"), "{err}");
-        });
     }
 
     #[test]
@@ -5297,39 +2918,5 @@ mod tests {
                 "-d"
             ]
         );
-    }
-
-    #[test]
-    fn stack_allow_is_admin_only_on_the_dry_run_and_execute() {
-        fn admin_self_gated<T: OrcaToolDef>() {
-            assert_eq!(T::REQUIRED_ROLE, "admin");
-        }
-        admin_self_gated::<DockerStackAllow>();
-        for ctx in crate::test_support::non_admins() {
-            for (execute, dir) in [false, true].into_iter().flat_map(|e| {
-                [None, Some("/opt/stacks/web".to_string())]
-                    .into_iter()
-                    .map(move |d| (e, d))
-            }) {
-                let args = DockerStackAllowArgs {
-                    name: "web".into(),
-                    approve_current: dir.is_some(),
-                    dir,
-                    file: None,
-                    allow: Some(vec![format!(
-                        "app|x:1|sha256:{}|{IMAGE_DIGEST}|privileged",
-                        "a".repeat(64)
-                    )]),
-                    mode: None,
-                    revoke_all: false,
-                    items: Vec::new(),
-                    dry_run: !execute,
-                };
-                let err = plugin_toolkit::reactor::block_on(docker_stack_allow(args, &ctx))
-                    .unwrap_err()
-                    .to_string();
-                crate::test_support::assert_admin_refusal(&err);
-            }
-        }
     }
 }

@@ -1,7 +1,3 @@
-//! Typed view of `docker compose config --format json`. Compose has already
-//! interpolated variables, made bind sources absolute and expanded mounts to
-//! long syntax, so this is what the engine will actually be asked to run.
-
 use std::collections::BTreeMap;
 
 use plugin_toolkit::anyhow::{Context, Result};
@@ -10,15 +6,12 @@ use plugin_toolkit::serde::Deserialize;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct ComposeConfig {
-    /// The compose project name, as stamped on `com.docker.compose.project`.
     #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub services: BTreeMap<String, ServiceConfig>,
-    /// Top-level named volumes, keyed by the name services refer to.
     #[serde(default)]
     pub volumes: BTreeMap<String, VolumeConfig>,
-    /// Networks the project uses, keyed as services refer to them.
     #[serde(default)]
     pub networks: BTreeMap<String, NetworkConfig>,
 }
@@ -26,7 +19,6 @@ pub struct ComposeConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct NetworkConfig {
-    /// The engine-side name (`<project>_<key>` unless set explicitly).
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
@@ -40,23 +32,13 @@ pub struct ServiceConfig {
     pub restart: Option<String>,
     #[serde(default)]
     pub volumes: Vec<MountConfig>,
-    #[serde(default)]
-    pub privileged: bool,
-    #[serde(default)]
-    pub pid: Option<String>,
-    #[serde(default)]
-    pub network_mode: Option<String>,
-    #[serde(default)]
-    pub cap_add: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct MountConfig {
-    /// `bind`, `volume`, `tmpfs`, …
     #[serde(rename = "type", default)]
     pub kind: String,
-    /// Absent for anonymous volumes and tmpfs.
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
@@ -68,14 +50,10 @@ pub struct MountConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct VolumeConfig {
-    /// The engine-side name (`<project>_<key>` unless set explicitly).
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub external: Option<bool>,
-    /// `local` driver options; `o: bind` + `device` binds a host path.
-    #[serde(default)]
-    pub driver_opts: BTreeMap<String, String>,
 }
 
 impl ComposeConfig {
@@ -85,12 +63,10 @@ impl ComposeConfig {
 }
 
 impl MountConfig {
-    /// An anonymous volume: type `volume` without a source.
     pub fn is_anonymous(&self) -> bool {
         self.kind == "volume" && self.source.as_deref().is_none_or(str::is_empty)
     }
 
-    /// A named volume: type `volume` with a source.
     pub fn named_volume(&self) -> Option<&str> {
         (self.kind == "volume")
             .then_some(self.source.as_deref())

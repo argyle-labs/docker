@@ -48,7 +48,6 @@ pub struct Plan {
     pub after: String,
     pub changes: Vec<Change>,
     pub warnings: Vec<String>,
-    /// Contract items orca cannot fill in; they do not block the rewrite.
     pub unrepaired: Vec<String>,
     cfg: Value,
 }
@@ -258,37 +257,29 @@ pub fn plan(
 
 pub const TZ_KEY: &str = "TZ";
 
-/// Whether `kv` (`KEY=value`) sets `TZ`, matched case-insensitively.
 fn sets_tz(kv: &str) -> bool {
     kv.split_once('=')
         .is_some_and(|(k, v)| k.eq_ignore_ascii_case(TZ_KEY) && !v.is_empty())
 }
 pub const HEALTHCHECK_KEY: &str = "healthcheck";
-/// `$$` keeps compose from interpolating, so the shell expands the
-/// container's own env; the defaults mirror the postgres image entrypoint.
 const PG_ISREADY: &[&str] = &[
     "CMD-SHELL",
     r#"pg_isready -h 127.0.0.1 -p "$${PGPORT:-5432}" -U "$${POSTGRES_USER:-postgres}" -d "$${POSTGRES_DB:-$${POSTGRES_USER:-postgres}}""#,
 ];
-/// Timing for injected checks; `start_period` covers a slow first init.
 const HEALTHCHECK_TIMING: &[(&str, &str)] = &[
     ("interval", "30s"),
     ("timeout", "5s"),
     ("retries", "5"),
     ("start_period", "60s"),
 ];
-/// Checks for images that ship no `HEALTHCHECK`, keyed by image name.
 const KNOWN_HEALTHCHECKS: &[(&str, &[&str])] = &[
     ("postgres", PG_ISREADY),
     ("pgvecto-rs", PG_ISREADY),
     ("ollama", &["CMD", "ollama", "list"]),
 ];
 
-/// Password envs of the Bitnami images; the official images take only
-/// `--requirepass`.
 const REDIS_PASSWORD_ENVS: &[&str] = &["REDIS_PASSWORD", "VALKEY_PASSWORD"];
 
-/// The env var `token` references, in any of `$V`, `${V}`, `$$V`, `$${V}`.
 fn env_ref(token: &str) -> Option<&str> {
     let t = token.trim_matches(|c| c == '"' || c == '\'');
     let t = t.strip_prefix("$$").or_else(|| t.strip_prefix('$'))?;
@@ -300,8 +291,6 @@ fn env_ref(token: &str) -> Option<&str> {
     valid.then_some(t)
 }
 
-/// The value `svc` sets for env `key`, from `environment` or an `env_file`;
-/// `Err` names an `env_file` that could not be read.
 fn env_value(
     svc: &Value,
     contract: &Contract,
@@ -336,9 +325,6 @@ fn env_value(
     Ok(None)
 }
 
-/// A redis/valkey check that fails unless the reply is `PONG`; with auth on,
-/// `ping` prints NOAUTH yet exits 0. The password is read from the
-/// container's env at runtime, never written into compose.
 fn redis_check(
     svc: &Value,
     contract: &Contract,
@@ -388,26 +374,16 @@ fn redis_check(
     ])
 }
 
-/// What the manageability contract repair needs from the host.
 #[derive(Debug, Default)]
 pub struct Contract {
     pub tz: Option<String>,
-    /// Per image reference: whether the image declares its own healthcheck.
-    /// An image missing here could not be inspected.
     pub image_health: HashMap<String, bool>,
-    /// Image references whose config sets a non-empty `TZ`.
     pub image_tz: std::collections::HashSet<String>,
-    /// Image references whose inspect failed, with a credential-free reason.
     pub image_errors: HashMap<String, String>,
-    /// No Docker connection, so no image could be inspected.
     pub docker_unavailable: bool,
-    /// Per `env_file` path as the config names it: its text, or why it
-    /// could not be read.
     pub env_files: HashMap<String, std::result::Result<String, String>>,
 }
 
-/// The `env_file` paths of `svc`, in both the string and list forms, and
-/// whether compose requires each.
 fn env_file_paths(svc: &Value) -> Vec<(String, bool)> {
     let one = |v: &Value| match v {
         Value::String(s) => Some((s.clone(), true)),
@@ -424,8 +400,6 @@ fn env_file_paths(svc: &Value) -> Vec<(String, bool)> {
     }
 }
 
-/// The text of every `env_file` in `cfg`, read relative to the project `dir`
-/// without leaving it.
 fn read_env_files(
     dir: Option<&stacks::StackDir>,
     cfg: &Value,
@@ -462,12 +436,6 @@ fn read_env_files(
     out
 }
 
-/// The docker host's IANA timezone, in order: dockerd's `TZ` or
-/// `/etc/timezone`, the `zoneinfo/` target of the `/etc/localtime` symlink,
-/// Unraid's `/boot/config/ident.cfg` `timeZone`. Host files are read through
-/// dockerd's `/proc/<pid>/root`; in a container that cannot see dockerd its
-/// own files are not the host's, so the zone is unknown. A localtime of UTC
-/// yields to ident.cfg, since Unraid leaves it UTC whatever its zone.
 pub fn host_tz(proc: &impl crate::mounts::Proc) -> Option<String> {
     let pid = crate::mounts::dockerd_pid(proc);
     let root = match pid {
@@ -522,8 +490,6 @@ pub fn host_tz(proc: &impl crate::mounts::Proc) -> Option<String> {
     }
 }
 
-/// Whether `svc` already sets a timezone; `Err` names an `env_file` that
-/// could not be read, so whether it sets `TZ` is unknown.
 fn has_tz(svc: &Value, contract: &Contract) -> std::result::Result<bool, String> {
     let set = |v: &str| !v.is_empty();
     let env = match svc.get("environment") {
@@ -563,9 +529,6 @@ fn has_tz(svc: &Value, contract: &Contract) -> std::result::Result<bool, String>
     Ok(false)
 }
 
-/// The `tz` and `healthcheck` items of `docker.manageability_audit`'s
-/// contract each service of `cfg` lacks, and the ones orca cannot fill in.
-/// A service with any `healthcheck` key, `disable` included, is left alone.
 pub fn contract_plan(cfg: &Value, contract: &Contract) -> (Vec<Change>, Vec<String>) {
     let Some(services) = cfg.get("services").and_then(Value::as_object) else {
         return (Vec::new(), Vec::new());
@@ -646,8 +609,6 @@ pub fn contract_plan(cfg: &Value, contract: &Contract) -> (Vec<Change>, Vec<Stri
     (out, unrepaired)
 }
 
-/// The reason an image inspect failed, built only from the status so no
-/// registry detail or credential reaches the report.
 fn inspect_reason(e: &bollard::errors::Error) -> String {
     match e {
         bollard::errors::Error::DockerResponseServerError {
@@ -660,8 +621,6 @@ fn inspect_reason(e: &bollard::errors::Error) -> String {
     }
 }
 
-/// Per inspected image: whether it declares a healthcheck, the images whose
-/// config sets `TZ`, and the images that could not be inspected.
 async fn image_facts(
     docker: &Docker,
     cfg: &Value,
@@ -869,8 +828,6 @@ pub async fn collision(docker: &Docker, project: &str, name: &str) -> Option<Str
     }
 }
 
-/// `repair_contract` adds the `contract_plan` repairs; only the explicit
-/// stack `normalize` action sets it, so deploy/set/adopt never inject them.
 async fn plan_text(
     name: &str,
     before: String,
@@ -1605,7 +1562,6 @@ mod tests {
         assert_eq!(allow[0].definition, policy::digests(&expected)["app"]);
     }
 
-    /// A fake host; unlisted paths are absent.
     #[derive(Default)]
     struct Host {
         files: HashMap<String, String>,
@@ -1623,7 +1579,6 @@ mod tests {
             self
         }
 
-        /// dockerd as pid 42, its root carrying every zone used below.
         fn dockerd() -> Self {
             let mut h = Host::default()
                 .file("/var/run/docker.pid", "42\n")

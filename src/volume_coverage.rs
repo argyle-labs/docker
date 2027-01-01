@@ -1,19 +1,3 @@
-//! Named-volume backup coverage for managed stacks.
-//!
-//! A stack backup tars the stack's project directory, which misses data on
-//! named volumes. Each named volume gets a policy in the `docker.volume_policies`
-//! table:
-//! - `export`: the stack backup archives the volume through the Engine API
-//!   (see [`crate::stack_volumes`]) and a stack restore writes it back;
-//! - `dump`: the stack backup execs an app-native dump command in the
-//!   service's container (e.g. `pg_dumpall -U postgres` for a postgres
-//!   volume) and keeps its stdout; restoring a dump is left to the app.
-//!
-//! A volume with neither is reported as uncovered. Exports and dumps are
-//! staged in a per-run directory beside the archive and travel in the stack
-//! archive under `.orca-volumes/`, with a [`MANIFEST_FILE`] of their sha256
-//! sums that every restore checks before it writes anything.
-
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -23,9 +7,7 @@ use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, StartExecResults};
 use bollard::models::Volume;
 use bollard::query_parameters::{ListContainersOptionsBuilder, ListVolumesOptionsBuilder};
-use plugin_toolkit::abi::{DbOp, DbRow, DbValue};
 use plugin_toolkit::anyhow::{self, Result};
-use plugin_toolkit::runtime::{db_op, field_from_row};
 use plugin_toolkit::schemars::JsonSchema;
 use plugin_toolkit::serde::{Deserialize, Serialize};
 
@@ -33,29 +15,19 @@ use crate::compose_config::ComposeConfig;
 use crate::labels::{COMPOSE_PROJECT_LABEL, COMPOSE_VOLUME_LABEL};
 use crate::ownership::COMPOSE_SERVICE_LABEL;
 
-const TABLE: &str = "volume_policies";
+const KEY_PREFIX: &str = "volume_policy/";
 
-/// Directory inside the stack dir that carries volume exports and dumps.
 pub const STAGING_DIR: &str = ".orca-volumes";
 
-/// Image for the export helper container, pinned to the multi-arch index
-/// digest so a retagged `alpine:3` cannot change what reads volume data.
 pub const HELPER_IMAGE: &str =
     "alpine:3@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6";
 
-/// Lists the policies a backup skipped, inside the staging dir, so the
-/// archive itself says what it lacks.
 pub const SKIPPED_FILE: &str = "SKIPPED";
 
-/// The [`VolumesManifest`] inside the staging dir.
 pub const MANIFEST_FILE: &str = "manifest.json";
 const MAX_MANIFEST_BYTES: u64 = 16 << 20;
-/// Dump stderr kept for the error message.
 const MAX_STDERR_BYTES: usize = 64 << 10;
 
-/// Runs the dump command in the container with `pipefail` where that shell
-/// has it, so `pg_dump | gzip` fails when `pg_dump` does. The command is
-/// `$1`, never spliced into the script.
 const DUMP_WRAPPER: &str =
     r#"if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi; eval "$1""#;
 
@@ -64,30 +36,12 @@ const DUMP_WRAPPER: &str =
 #[schemars(crate = "plugin_toolkit::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum Strategy {
-    /// Tar the volume through a helper container.
     Export,
-    /// Run an app-native dump command in a service.
     Dump,
 }
 
-impl Strategy {
-    fn as_str(self) -> &'static str {
-        match self {
-            Strategy::Export => "export",
-            Strategy::Dump => "dump",
-        }
-    }
+impl Strategy {}
 
-    fn parse(s: &str) -> Result<Self> {
-        match s {
-            "export" => Ok(Strategy::Export),
-            "dump" => Ok(Strategy::Dump),
-            other => anyhow::bail!("unknown volume strategy '{other}'"),
-        }
-    }
-}
-
-/// How one stack volume is backed up. `volume` is the compose key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
@@ -95,20 +49,17 @@ pub struct VolumePolicy {
     pub stack: String,
     pub volume: String,
     pub strategy: Strategy,
-    /// `dump` only: the service to run the command in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
-    /// `dump` only: run with `sh -c`; its stdout is the dump.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
 }
 
 impl VolumePolicy {
     fn key(stack: &str, volume: &str) -> String {
-        format!("{stack}/{volume}")
+        format!("{KEY_PREFIX}{stack}/{volume}")
     }
 
-    /// A dump needs a service the stack declares and a command.
     pub fn validate(&self, cfg: &ComposeConfig) -> Result<()> {
         if self.strategy == Strategy::Dump {
             let svc = self
@@ -125,98 +76,35 @@ impl VolumePolicy {
         Ok(())
     }
 }
-
-fn opt(v: &Option<String>) -> DbValue {
-    match v {
-        Some(s) => DbValue::Text(s.clone()),
-        None => DbValue::Null,
-    }
-}
-
-fn to_dbrow(p: &VolumePolicy) -> DbRow {
-    let mut m = DbRow::new();
-    m.insert(
-        "id".to_string(),
-        DbValue::Text(VolumePolicy::key(&p.stack, &p.volume)),
-    );
-    m.insert("stack".to_string(), DbValue::Text(p.stack.clone()));
-    m.insert("volume".to_string(), DbValue::Text(p.volume.clone()));
-    m.insert(
-        "strategy".to_string(),
-        DbValue::Text(p.strategy.as_str().to_string()),
-    );
-    m.insert("service".to_string(), opt(&p.service));
-    m.insert("command".to_string(), opt(&p.command));
-    m
-}
-
-fn from_dbrow(m: &DbRow) -> Result<VolumePolicy> {
-    Ok(VolumePolicy {
-        stack: field_from_row(m, "stack")?,
-        volume: field_from_row(m, "volume")?,
-        strategy: Strategy::parse(&field_from_row::<String>(m, "strategy")?)?,
-        service: field_from_row(m, "service")?,
-        command: field_from_row(m, "command")?,
-    })
-}
-
-/// Policies declared for one stack.
 pub fn policies(stack: &str) -> Result<Vec<VolumePolicy>> {
-    let reply = db_op(&DbOp::List {
-        namespace: "docker".to_string(),
-        table: TABLE.to_string(),
-    })?;
-    Ok(reply
-        .rows
+    let prefix = format!("{KEY_PREFIX}{stack}/");
+    plugin_toolkit::store::keys()?
         .iter()
-        .map(from_dbrow)
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .filter(|p| p.stack == stack)
-        .collect())
+        .filter(|k| k.starts_with(&prefix))
+        .filter_map(|k| plugin_toolkit::store::get::<VolumePolicy>(k).transpose())
+        .collect()
 }
 
 pub fn put(p: &VolumePolicy) -> Result<()> {
-    db_op(&DbOp::Upsert {
-        namespace: "docker".to_string(),
-        table: TABLE.to_string(),
-        row: to_dbrow(p),
-    })?;
-    Ok(())
+    plugin_toolkit::store::set(&VolumePolicy::key(&p.stack, &p.volume), p)
 }
 
 pub fn remove(stack: &str, volume: &str) -> Result<bool> {
-    let reply = db_op(&DbOp::Delete {
-        namespace: "docker".to_string(),
-        table: TABLE.to_string(),
-        key_col: "id".to_string(),
-        key: VolumePolicy::key(stack, volume),
-    })?;
-    Ok(reply.affected > 0)
+    plugin_toolkit::store::delete(&VolumePolicy::key(stack, volume))
 }
 
-/// One named volume of a stack.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct StackVolume {
-    /// The compose key services refer to.
     pub volume: String,
-    /// The engine-side name.
     pub engine_name: String,
-    /// Services that mount it.
     pub services: Vec<String>,
-    /// Declared in the current compose file.
     pub declared: bool,
-    /// Present on the engine.
     pub exists: bool,
-    /// Created outside this stack (`external: true`).
     pub external: bool,
 }
 
-/// Named volumes of a stack, from its resolved config and the engine's
-/// volumes labeled with its project. An engine volume the file no longer
-/// declares still holds data, so it is listed with `declared: false`.
 pub fn detect(cfg: &ComposeConfig, engine: &[Volume]) -> Vec<StackVolume> {
     let mut out: BTreeMap<String, StackVolume> = BTreeMap::new();
     for (key, v) in &cfg.volumes {
@@ -278,7 +166,6 @@ pub fn detect(cfg: &ComposeConfig, engine: &[Volume]) -> Vec<StackVolume> {
     out.into_values().collect()
 }
 
-/// Engine volumes labeled with `project`.
 pub async fn engine_volumes(docker: &Docker, project: &str) -> Result<Vec<Volume>> {
     let filters = std::collections::HashMap::from([(
         "label",
@@ -300,7 +187,6 @@ pub async fn engine_volumes(docker: &Docker, project: &str) -> Result<Vec<Volume
 pub struct VolumeCoverage {
     #[serde(flatten)]
     pub volume: StackVolume,
-    /// `export`, `dump`, or absent when uncovered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered_by: Option<Strategy>,
 }
@@ -312,22 +198,14 @@ pub struct StackCoverage {
     pub name: String,
     pub project: String,
     pub volumes: Vec<VolumeCoverage>,
-    /// Anonymous volumes: compose cannot label them, and no policy can name
-    /// them. `stack update action=label_volumes` converts them.
     #[serde(default)]
     pub anonymous: Vec<crate::ownership::AnonymousVolume>,
-    /// Engine volumes of the stack without `orca.managed`.
     #[serde(default)]
     pub unlabeled: Vec<String>,
-    /// One line per uncovered volume, per policy naming a volume the stack
-    /// no longer has, and per anonymous or unlabeled volume.
     pub warnings: Vec<String>,
 }
 
 impl StackCoverage {
-    /// Add the stack's anonymous volumes and its engine volumes (named or
-    /// anonymous) that lack orca's labels; `engine` is every engine volume's
-    /// labels.
     pub fn with_ownership(
         mut self,
         anonymous: Vec<crate::ownership::AnonymousVolume>,
@@ -408,7 +286,6 @@ pub fn coverage(
     }
 }
 
-/// Archive file name of a volume's export or dump inside [`STAGING_DIR`].
 pub fn artifact_name(p: &VolumePolicy) -> String {
     match p.strategy {
         Strategy::Export => format!("{}.tar.gz", p.volume),
@@ -416,7 +293,6 @@ pub fn artifact_name(p: &VolumePolicy) -> String {
     }
 }
 
-/// Create `path` empty with mode 0600; refuses an existing file.
 pub fn create_private(path: &Path) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
@@ -428,7 +304,6 @@ pub fn create_private(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// An export or dump that wrote nothing backs nothing up.
 pub fn ensure_nonempty(path: &Path, what: &str) -> Result<()> {
     let len = std::fs::metadata(path)
         .map_err(|e| anyhow::anyhow!("stat {}: {e}", path.display()))?
@@ -439,8 +314,6 @@ pub fn ensure_nonempty(path: &Path, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Set `exists` on volumes the project-label listing could not see: external
-/// volumes and ones with an explicit `name:` carry no project label.
 pub async fn mark_existing(docker: &Docker, volumes: &mut [StackVolume]) -> Result<()> {
     for v in volumes.iter_mut().filter(|v| !v.exists) {
         v.exists = crate::stack_volumes::existing(docker, &v.engine_name)
@@ -450,7 +323,6 @@ pub async fn mark_existing(docker: &Docker, volumes: &mut [StackVolume]) -> Resu
     Ok(())
 }
 
-/// The id of a running container of compose `service` in `project`.
 async fn service_container(docker: &Docker, project: &str, service: &str) -> Result<String> {
     let filters = HashMap::from([
         (
@@ -476,12 +348,8 @@ async fn service_container(docker: &Docker, project: &str, service: &str) -> Res
         .ok_or_else(|| anyhow::anyhow!("service '{service}' has no running container to dump from"))
 }
 
-/// How long [`dump`] waits for the engine to report the exec finished after
-/// its output closed.
 const EXEC_EXIT_POLLS: u32 = 100;
 
-/// Exec `command` in `container` through [`DUMP_WRAPPER`], streaming its
-/// stdout into `out`. A non-zero exit fails with its stderr.
 async fn dump(docker: &Docker, container: &str, command: &str, out: &Path) -> Result<()> {
     let cmd = ["sh", "-c", DUMP_WRAPPER, "orca-dump", command]
         .map(String::from)
@@ -547,8 +415,6 @@ async fn exit_code(docker: &Docker, id: &str, polls: u32) -> Result<i64> {
 
 const WRITER_QUEUE: usize = 4;
 
-/// Blocking file writes on their own thread: the toolkit offers no async
-/// file IO, and the executor must not stall on disk.
 struct Writer {
     tx: std::sync::mpsc::SyncSender<bytes::Bytes>,
     thread: std::thread::JoinHandle<std::io::Result<()>>,
@@ -556,7 +422,6 @@ struct Writer {
 
 impl Writer {
     fn spawn(mut file: std::fs::File) -> Self {
-        // Bounded so a slow disk applies backpressure instead of buffering the dump.
         let (tx, rx) = std::sync::mpsc::sync_channel::<bytes::Bytes>(WRITER_QUEUE);
         let thread = std::thread::spawn(move || {
             for chunk in rx {
@@ -567,7 +432,6 @@ impl Writer {
         Self { tx, thread }
     }
 
-    /// Waits for room without blocking the executor thread.
     async fn send(&self, mut chunk: bytes::Bytes) -> Result<()> {
         loop {
             match self.tx.try_send(chunk) {
@@ -595,7 +459,6 @@ impl Writer {
     }
 }
 
-/// A policy the backup did not stage, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct SkippedVolume {
@@ -607,8 +470,6 @@ fn local_driver() -> String {
     "local".into()
 }
 
-/// One staged export or dump. `driver`, `labels` and `options` are the
-/// volume's at backup, so a restore can create it as it was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 #[serde(rename_all = "camelCase")]
@@ -616,7 +477,6 @@ pub struct VolumeArtifact {
     pub volume: String,
     pub engine_name: String,
     pub strategy: Strategy,
-    /// File name inside [`STAGING_DIR`].
     pub artifact: String,
     pub sha256: String,
     pub size: u64,
@@ -628,7 +488,6 @@ pub struct VolumeArtifact {
     pub options: BTreeMap<String, String>,
 }
 
-/// What [`stage`] wrote and what it skipped; written as [`MANIFEST_FILE`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct VolumesManifest {
@@ -636,9 +495,6 @@ pub struct VolumesManifest {
     pub skipped: Vec<SkippedVolume>,
 }
 
-/// A fresh staging dir (mode 0700) for one backup run, under `parent`.
-/// Unique per run, so concurrent backups never share or clear each other's
-/// staging.
 pub fn staging_root(parent: &Path, stack: &str) -> Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     let nanos = std::time::SystemTime::now()
@@ -656,14 +512,6 @@ pub fn staging_root(parent: &Path, stack: &str) -> Result<PathBuf> {
     Ok(root)
 }
 
-/// Write every policy's export or dump into `<root>/.orca-volumes/` (mode
-/// 0700; artifacts 0600). `root` comes from [`staging_root`] and is the
-/// caller's to remove. A policy whose volume does not exist on the engine is
-/// skipped and listed in [`SKIPPED_FILE`]: exporting it would create and
-/// archive an empty volume. An export or dump that fails or writes nothing
-/// fails the backup: an archive that claims coverage it lacks is worse than
-/// none. Dumps run in a running container of the policy's service in compose
-/// project `project`.
 pub async fn stage(
     docker: &Docker,
     root: &Path,
@@ -747,19 +595,13 @@ pub async fn stage(
     Ok(staged)
 }
 
-/// Volume data a stack archive carries, as [`verify_archive`] found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArchiveVolumes {
-    /// No [`STAGING_DIR`] in the archive.
     None,
-    /// Every artifact matches the manifest's sha256 and size.
     Verified(VolumesManifest),
-    /// [`STAGING_DIR`] without a [`MANIFEST_FILE`]: a backup made before
-    /// volume checksums, whose volume data cannot be checked.
     Unverified,
 }
 
-/// `path` relative to [`STAGING_DIR`] when it is a file directly in it.
 fn staged_name(path: &Path) -> Option<String> {
     let mut parts = path
         .components()
@@ -771,9 +613,6 @@ fn staged_name(path: &Path) -> Option<String> {
     parts.next().is_none().then_some(name)
 }
 
-/// Check the volume artifacts of the stack archive (`.tar.gz`) read from
-/// `file` against its [`MANIFEST_FILE`], hashing each entry as it streams,
-/// so nothing is written. Leaves `file` rewound.
 pub fn verify_archive(file: &mut std::fs::File) -> Result<ArchiveVolumes> {
     use sha2::Digest;
     use std::io::Seek;
@@ -996,7 +835,6 @@ mod tests {
 
     const HELPER_ARCHIVE: &str = "/containers/h1/archive";
 
-    /// A volume archive as the Engine API returns it: rooted at `v/`.
     fn volume_tar() -> String {
         let mut b = tar::Builder::new(Vec::new());
         let mut dir = tar::Header::new_gnu();
@@ -1026,7 +864,6 @@ mod tests {
         ])
     }
 
-    /// A stack archive of `root`'s staging dir, as the backup writes it.
     fn stack_archive(root: &Path) -> std::fs::File {
         let mut file = tempfile::tempfile().unwrap();
         let gz = flate2::write::GzEncoder::new(&mut file, flate2::Compression::default());
@@ -1169,7 +1006,6 @@ mod tests {
         assert!(staged.artifacts.is_empty(), "nothing exported: {staged:?}");
         let skipped: Vec<_> = staged.skipped.iter().map(|s| s.volume.as_str()).collect();
         assert_eq!(skipped, vec!["data", "gone"]);
-        // Existence was asked of the engine by name.
         assert!(
             e.paths("GET")
                 .iter()
@@ -1270,16 +1106,6 @@ mod tests {
             "{:?}",
             e.targets("GET")
         );
-    }
-
-    #[test]
-    fn policy_row_roundtrips() {
-        let p = policy("pg", Strategy::Dump);
-        assert_eq!(from_dbrow(&to_dbrow(&p)).unwrap(), p);
-        let e = policy("data", Strategy::Export);
-        let row = to_dbrow(&e);
-        assert_eq!(row["service"], DbValue::Null);
-        assert_eq!(from_dbrow(&row).unwrap(), e);
     }
 
     #[test]

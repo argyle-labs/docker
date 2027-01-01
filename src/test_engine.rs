@@ -1,15 +1,9 @@
-//! A fake Docker Engine on a Unix socket that answers by route, for tests of
-//! tools that read and remove engine resources.
-
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use bollard::Docker;
 
-/// One canned answer: `method` plus a path suffix (the `/v1.xx` prefix is
-/// ignored), optionally narrowed to requests whose percent-decoded query
-/// contains `query`, mapped to a status and JSON body. The first match wins.
 #[derive(Clone)]
 pub struct Route {
     pub method: &'static str,
@@ -48,8 +42,6 @@ impl Route {
     }
 }
 
-/// Percent-decode a request target (`+` stays as is; bollard encodes spaces
-/// as `%20`).
 pub fn decode(target: &str) -> String {
     let bytes = target.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -77,7 +69,6 @@ pub struct FakeEngine {
 }
 
 impl FakeEngine {
-    /// Unmatched requests get a 404 with docker's error envelope.
     pub fn routed(mut routes: Vec<Route>) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("docker.sock");
@@ -163,12 +154,10 @@ impl FakeEngine {
         .expect("client")
     }
 
-    /// Request lines seen so far, e.g. `DELETE /v1.52/volumes/abc HTTP/1.1`.
     pub fn requests(&self) -> Vec<String> {
         self.seen.lock().expect("lock").clone()
     }
 
-    /// Bodies of requests whose path ends with `path`, in order.
     pub fn bodies(&self, path: &str) -> Vec<String> {
         self.bodies
             .lock()
@@ -184,7 +173,6 @@ impl FakeEngine {
             .collect()
     }
 
-    /// Percent-decoded request targets (path and query) with the given method.
     pub fn targets(&self, method: &str) -> Vec<String> {
         self.requests()
             .iter()
@@ -195,7 +183,6 @@ impl FakeEngine {
             .collect()
     }
 
-    /// The request lines with the given method, path only.
     pub fn paths(&self, method: &str) -> Vec<String> {
         self.requests()
             .iter()

@@ -1,12 +1,3 @@
-//! Compose lint for managed stacks: `stack detail query.kind=audit` and the
-//! stack `fix` action.
-//!
-//! The audit reads the resolved config (`compose config --format json`), so it
-//! judges what the engine will run. Fixes are line edits to the compose file
-//! on disk, so comments and layout survive; a finding whose value is not
-//! written literally in the file (interpolated, relative) is reported as not
-//! auto-fixable rather than guessed at.
-
 use std::path::{Path, PathBuf};
 
 use plugin_toolkit::path::contained_under;
@@ -15,7 +6,6 @@ use plugin_toolkit::serde::{Deserialize, Serialize};
 
 use crate::compose_config::ComposeConfig;
 
-/// Managed mount roots when neither the call nor the daemon names any.
 pub const DEFAULT_MANAGED_ROOTS: &[&str] = &[
     "/mnt/data",
     "/mnt/backups",
@@ -25,11 +15,8 @@ pub const DEFAULT_MANAGED_ROOTS: &[&str] = &[
     "/opt/appdata",
 ];
 
-/// Comma-separated override of [`DEFAULT_MANAGED_ROOTS`], set on the daemon.
 pub const MANAGED_ROOTS_ENV: &str = "ORCA_DOCKER_MANAGED_ROOTS";
 
-/// Host paths that are bound for the host's own sake (sockets, devices,
-/// timezone), not as app data, so they are never "outside managed mounts".
 const SYSTEM_PREFIXES: &[&str] = &[
     "/var/run",
     "/run",
@@ -44,7 +31,6 @@ const SYSTEM_PREFIXES: &[&str] = &[
 
 pub const PROPOSED_RESTART: &str = "unless-stopped";
 
-/// Roots in force: the call's, else the daemon's env, else the defaults.
 pub fn managed_roots(requested: Option<&[String]>) -> Vec<String> {
     if let Some(r) = requested.filter(|r| !r.is_empty()) {
         return r.to_vec();
@@ -70,20 +56,11 @@ pub fn managed_roots(requested: Option<&[String]>) -> Vec<String> {
 #[schemars(crate = "plugin_toolkit::schemars")]
 #[serde(rename_all = "snake_case")]
 pub enum FindingKind {
-    /// `restart` is `no`, unset, or `on-failure[:N]`, which gives up for good
-    /// after N failures (a transient DNS outage is enough).
     Restart,
-    /// The bind source does not exist on the host.
     BindMissing,
-    /// The bind source exists but sits outside every managed mount root.
     BindUnmanaged,
-    /// The bind source is a managed root itself, not the subdirectory the
-    /// service needs.
     BindWholeRoot,
-    /// Data on a named volume, outside the stack's bind-mounted paths.
     NamedVolume,
-    /// An override file next to the compose file that the running project's
-    /// labels do not list, so compose does not load it for this project.
     IgnoredOverride,
 }
 
@@ -91,8 +68,6 @@ pub enum FindingKind {
 #[serde(crate = "plugin_toolkit::serde")]
 #[schemars(crate = "plugin_toolkit::schemars")]
 pub struct Finding {
-    /// Stable id: `restart:<svc>`, `bind:<svc>:<source>`, `volume:<svc>:<name>`.
-    /// The `fix` action takes these back.
     pub id: String,
     pub kind: FindingKind,
     pub service: String,
@@ -100,12 +75,9 @@ pub struct Finding {
     pub current: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposed: Option<String>,
-    /// Whether `fix` can rewrite it.
     pub fixable: bool,
 }
 
-/// A warning for each override file in `dir` that `listed` (a discovered
-/// project's config files) leaves out. None when nothing is listed.
 pub fn ignored_overrides(dir: &Path, listed: &[String]) -> Vec<Finding> {
     if listed.is_empty() {
         return Vec::new();
@@ -131,7 +103,6 @@ fn canonical(path: &str) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| Path::new(path).components().collect())
 }
 
-/// Whether `candidate` is, contains or sits inside one of `bound`.
 pub fn is_taken(candidate: &Path, bound: &[String]) -> bool {
     let c = candidate.to_string_lossy();
     bound
@@ -139,12 +110,6 @@ pub fn is_taken(candidate: &Path, bound: &[String]) -> bool {
         .any(|b| contained_under(&c, b) || contained_under(b, &c))
 }
 
-/// The same tail of `source` under a managed root, if it exists there:
-/// `/mnt/willow/media` → `/mnt/data/media`. Longest matching tail wins. A
-/// one-component tail (`config`, `data`) matches unrelated directories, so it
-/// counts only when a component of it is the stack or service name
-/// (`names`). A candidate some container already binds (`taken`) is
-/// another app's data and is never proposed.
 pub fn propose_equivalent(
     source: &str,
     roots: &[String],
@@ -176,9 +141,6 @@ pub fn propose_equivalent(
     None
 }
 
-/// Lint one stack's resolved config. `stack_dir` holds the stack's own
-/// config binds, which are backed up with the stack and never "unmanaged".
-/// `taken` says whether some container already binds a path.
 pub fn audit(
     cfg: &ComposeConfig,
     stack_dir: &str,
@@ -220,8 +182,6 @@ pub fn audit(
                 let managed = roots.iter().any(|r| contained_under(src, r));
                 let own = contained_under(src, stack_dir);
                 let (kind, detail, proposed) = if !present {
-                    // A missing path under a managed root is a mount that is
-                    // down, not a path to move elsewhere.
                     let proposed = (!managed)
                         .then(|| propose_equivalent(src, roots, &names, exists, taken))
                         .flatten();
@@ -252,8 +212,6 @@ pub fn audit(
                 } else {
                     continue;
                 };
-                // The id pins the proposal: a confirmed id never applies a
-                // different path than the one the dry run showed.
                 let id = match &proposed {
                     Some(new) => format!("bind:{svc}:{src}->{new}"),
                     None => format!("bind:{svc}:{src}"),
@@ -291,8 +249,6 @@ pub fn audit(
     out
 }
 
-// ── fix: line edits to the compose file ─────────────────────────────────────
-
 pub(crate) fn indent_of(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
@@ -302,8 +258,6 @@ pub(crate) fn is_content(line: &str) -> bool {
     !t.is_empty() && !t.starts_with('#')
 }
 
-/// `(header, end_exclusive, child_indent)` of `svc`'s block under the
-/// top-level `services:` key.
 fn service_block(lines: &[String], svc: &str) -> Option<(usize, usize, usize)> {
     let start = lines
         .iter()
@@ -345,9 +299,6 @@ fn service_block(lines: &[String], svc: &str) -> Option<(usize, usize, usize)> {
     Some((header, end, child))
 }
 
-/// [`service_block`] for an edit: refused when the service is written in
-/// flow style (`app: {image: x}`), which line edits would turn into invalid
-/// YAML.
 pub(crate) fn block_service(lines: &[String], svc: &str) -> Result<(usize, usize, usize), String> {
     let (header, end, child) = service_block(lines, svc)
         .ok_or_else(|| format!("service '{svc}' not found in the file"))?;
@@ -376,9 +327,6 @@ fn fix_restart(lines: &mut Vec<String>, svc: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Replace `old` where it stands as a whole path: it must start the text or
-/// follow a space, quote, `-` or `=`, and the next char must end it, so
-/// `/mnt/a` matches neither inside `/mnt/ab` nor inside `/x/mnt/a`.
 fn replace_path(text: &str, old: &str, new: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -399,8 +347,6 @@ fn replace_path(text: &str, old: &str, new: &str) -> Option<String> {
     hit.then_some(out)
 }
 
-/// `(start, end)` of the lines of a `volumes:` list directly under a block
-/// whose keys sit at `child` indent. List items may sit at the key's indent.
 fn volumes_block(lines: &[String], from: usize, to: usize, child: usize) -> Option<(usize, usize)> {
     let key = (from..to).find(|&i| {
         indent_of(&lines[i]) == child && lines[i].trim_start().trim_end() == "volumes:"
@@ -416,9 +362,6 @@ fn volumes_block(lines: &[String], from: usize, to: usize, child: usize) -> Opti
     Some((key + 1, end))
 }
 
-/// Rewrite the source of one volume entry line when it is `old`: short
-/// syntax (`- /src:/dst[:ro]`, optionally quoted) or a long-syntax
-/// `source:` key. Targets, options and every other key are left alone.
 fn rewrite_volume_source(line: &str, old: &str, new: &str) -> Option<String> {
     let body_at = line.len() - line.trim_start().len();
     let mut body = &line[body_at..];
@@ -473,8 +416,6 @@ fn fix_bind(lines: &mut [String], svc: &str, old: &str, new: &str) -> Result<(),
     if hit { Ok(()) } else { Err(not_literal()) }
 }
 
-/// Whether the override file sets what `f` would fix: compose applies the
-/// override last, so an edit to the compose file would not take effect.
 fn set_in_override(lines: &[String], f: &Finding) -> bool {
     let Some((header, end, child)) = service_block(lines, &f.service) else {
         return false;
@@ -511,9 +452,6 @@ pub struct FixOutcome {
     pub not_fixed: Vec<NotFixed>,
 }
 
-/// Apply the fixes for `ids` to `yaml`. Findings that cannot be applied, or
-/// whose value the override file (`override_yaml`, when there is one) sets,
-/// are reported in `not_fixed`; the rest of the file is untouched.
 pub fn apply_fixes(
     yaml: &str,
     override_yaml: Option<&str>,
@@ -559,7 +497,6 @@ pub fn apply_fixes(
     outcome
 }
 
-/// A unified-style line diff (`-`/`+` with up to two lines of context).
 pub fn diff(old: &str, new: &str) -> String {
     let a: Vec<&str> = old.lines().collect();
     let b: Vec<&str> = new.lines().collect();
@@ -990,7 +927,6 @@ services:
             propose_equivalent("/mnt/willow/tv/shows", &roots, &[], &there, &none).as_deref(),
             Some("/mnt/data/tv/shows")
         );
-        // A name merely contained in a component is not the stack's.
         assert_eq!(
             propose_equivalent("/mnt/willow/sonarr", &roots, &["arr"], &there, &none),
             None

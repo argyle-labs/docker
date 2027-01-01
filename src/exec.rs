@@ -1,5 +1,3 @@
-//! Waiting on an Engine API exec for its exit status.
-
 use bollard::Docker;
 use plugin_toolkit::prelude::*;
 

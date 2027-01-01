@@ -1,63 +1,54 @@
-//! Docker integration. CLI-based today (matches every existing caller —
-//! server, plugin, ops scripts). Two layers:
-//!
-//! - [`engine`] — Engine status / start (colima vs Docker Desktop probing).
-//! - [`compose`] — Compose project wrapper (find file, services, action, ps).
-//!
-//! No bollard yet. When a real Engine API call site lands (exec streaming,
-//! event subscription) we'll add a third layer rather than retro-fitting.
-
 #[allow(clippy::disallowed_methods)]
-pub mod cgroup;
-pub mod compose;
-pub mod compose_config;
-pub mod container_delete;
-pub mod container_inspect;
-pub mod containers;
+mod cgroup;
+mod compose;
+mod compose_config;
+mod container_delete;
+mod container_inspect;
+mod containers;
 #[allow(clippy::disallowed_methods)]
 pub mod daemon_config;
 pub mod deploy;
-pub mod engine;
-pub mod engine_resources;
+mod engine;
+mod engine_resources;
 pub mod engine_state;
 mod exec;
-pub mod execute;
-pub mod fsat;
+mod execute;
+mod fsat;
 pub mod host_reclaim;
-pub mod image_ref;
-pub mod image_update;
+mod image_ref;
+mod image_update;
 #[allow(clippy::disallowed_methods)]
-pub mod init;
-pub mod label_audit;
-pub mod labels;
+mod init;
+mod label_audit;
+mod labels;
 #[allow(clippy::disallowed_methods)]
-pub mod lifecycle;
-pub mod lint;
-pub mod manageability;
+mod lifecycle;
+mod lint;
+mod manageability;
 #[allow(clippy::disallowed_methods)]
-pub mod mounts;
-pub mod normalize;
-pub mod ownership;
-pub mod path_writable;
-pub mod policy;
+mod mounts;
+mod normalize;
+mod ownership;
+mod path_writable;
+mod policy;
 pub mod registration;
 pub mod runtime_adapter;
-pub mod stack_health;
-pub mod stack_manifest;
-pub mod stack_move;
-pub mod stack_pull;
-pub mod stack_relocate;
-pub mod stack_volumes;
-pub mod stacks;
-pub mod stacks_root_drift;
+mod stack_health;
+mod stack_manifest;
+mod stack_move;
+mod stack_pull;
+mod stack_relocate;
+mod stack_volumes;
+mod stacks;
+mod stacks_root_drift;
 #[cfg(test)]
 mod test_engine;
 #[cfg(test)]
 mod test_support;
 pub mod tools;
-pub mod topology;
-pub mod unit_provider;
-pub mod volume_coverage;
+mod topology;
+mod unit_provider;
+mod volume_coverage;
 
 pub use compose::{Compose, ComposeError, ServiceStatus, ServiceSummary};
 pub use containers::ContainerSummary;
@@ -80,24 +71,10 @@ pub fn resolve_docker_bin() -> &'static str {
     })
 }
 
-/// Returns the DOCKER_HOST value to inject when the engine isn't on the
-/// default unix socket. Resolves through the shared fallback chain: the first
-/// enabled socket/tcp registry entry → colima's socket → a docker socket
-/// present at a well-known path (e.g. Unraid's standard socket). Returns None
-/// when nothing is discoverable and the client's own default should be used.
 pub async fn docker_host() -> plugin_toolkit::anyhow::Result<Option<String>> {
     tools::resolve_docker_host()
 }
 
-/// The daemon's environment variables a docker or compose child gets; every
-/// other one is withheld, since compose interpolates its environment into a
-/// stack's config, which is then run and echoed.
-/// - `PATH`: the CLI finds `docker-credential-*` helpers, and a bare
-///   `docker`, on it.
-/// - `HOME`, `DOCKER_CONFIG`: the CLI config dir (auth, contexts,
-///   `cli-plugins` where compose itself lives).
-/// - `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`:
-///   which engine to reach and how, when no registered runtime says.
 const PASSED_ENV: &[&str] = &[
     "PATH",
     "HOME",
@@ -203,31 +180,6 @@ async fn run_split(
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_tool_taking_dry_run_lets_core_forward_it() {
-        use plugin_toolkit::abi::{ToolDef, ToolFlag};
-        let manifest = plugin_toolkit::tool_manifest::manifest_for(
-            &plugin_toolkit::tool_registry::INVENTORY_DISPATCHER,
-            "docker.",
-        )
-        .unwrap();
-        let defs: Vec<ToolDef> = plugin_toolkit::serde_json::from_str(&manifest).unwrap();
-        for def in &defs {
-            let reads_dry_run = def
-                .input_schema
-                .get("properties")
-                .and_then(|p| p.get("dryRun"))
-                .is_some();
-            if reads_dry_run {
-                assert!(
-                    def.has(ToolFlag::DryRunAware) || !def.has(ToolFlag::Ungated),
-                    "{} reads dryRun but core refuses to forward it",
-                    def.name
-                );
-            }
-        }
-    }
-
     fn sh(script: &str) -> plugin_toolkit::process::Command {
         plugin_toolkit::process::Command::new("/bin/sh").args(["-c", script])
     }
@@ -299,8 +251,6 @@ mod tests {
         }
     }
 
-    // The grandchild holds a FIFO's write end; EOF after its "up" line proves
-    // it exited, since the kernel closes its fds at death even before reaping.
     struct Liveness {
         dir: TempDir,
         reader: Option<std::thread::JoinHandle<String>>,
@@ -327,7 +277,6 @@ mod tests {
             )
         }
 
-        // `exec` makes the reported `$$` the sleep's pid, which Drop kills.
         fn grandchild(&self, ready: &str) -> String {
             format!(
                 "sh -c 'echo $$ >{}; echo up >&3; {ready} exec sleep 3600'",
@@ -335,7 +284,6 @@ mod tests {
             )
         }
 
-        // Unblocks the reader's open if the grandchild never opened the FIFO.
         fn unblock(&self) {
             let path = std::ffi::CString::new(self.dir.join("alive").to_str().unwrap()).unwrap();
             let fd = unsafe {
@@ -355,8 +303,6 @@ mod tests {
         }
     }
 
-    // Runs before `dir` is removed: kills a surviving grandchild and unblocks
-    // the reader, so a panicking test strands neither.
     impl Drop for Liveness {
         fn drop(&mut self) {
             if self.reader.is_some() {
@@ -387,8 +333,6 @@ mod tests {
         let ready = alive.dir.join("ready");
         let path = std::ffi::CString::new(ready.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-        // The leader exits only once the grandchild holds stdout, so a return
-        // that waited for pipe EOF would hang here instead of passing.
         let script = format!(
             "(exec 3>{a}; exec {g}) & read x <{r}; echo ok",
             a = alive.dir.join("alive").display(),
@@ -421,8 +365,6 @@ mod tests {
         let fifo = dir.join("ready");
         let path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-        // The leader blocks on the FIFO until the grandchild has left the group,
-        // so the group kill on leader exit can never reach it pre-setsid.
         let script = format!(
             "perl -e 'use POSIX; exit if fork; POSIX::setsid(); open F, \">{f}\"; print F $$; close F; sleep 30' & cat {f} > {d}/pid; echo ok",
             f = fifo.display(),
@@ -501,7 +443,6 @@ mod tests {
 
     #[test]
     fn compose_cannot_interpolate_the_daemons_environment() {
-        // Cargo sets CARGO_PKG_NAME in the test process's environment.
         let Ok(name) = std::env::var("CARGO_PKG_NAME") else {
             return;
         };

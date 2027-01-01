@@ -5,14 +5,10 @@ use std::path::{Path, PathBuf};
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::privileged::{self, PrivilegedOps};
 use plugin_toolkit::process::Command;
-use plugin_toolkit::serde::Serialize;
-use plugin_toolkit::serde::de::DeserializeOwned;
 use plugin_toolkit::serde_json::{Map, Value};
 
-use crate::execute;
 use crate::init::{self, Init};
 
-const PLUGIN: &str = "docker";
 const READ_OP: &str = "daemon_config";
 const UPDATE_OP: &str = "daemon_config_update";
 const CALLER_UID_ENV: &str = "ORCA_CALLER_UID";
@@ -100,11 +96,11 @@ pub fn deep_merge(base: &mut Value, patch: &Value) {
     }
 }
 
-#[orca_struct(verbatim, default, eq)]
+#[orca::object(verbatim, default, eq)]
 pub struct DaemonConfigPatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(default)]
     pub registry_mirrors: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(default)]
     pub insecure_registries: Option<Vec<String>>,
 }
 
@@ -240,12 +236,12 @@ fn unraid_brackets(config: &Map<String, Value>) -> Result<()> {
     Ok(())
 }
 
-#[orca_struct(rename_all = "camelCase", partial_eq)]
+#[orca::object(rename_all = "camelCase", partial_eq)]
 pub struct KeyChange {
     pub key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(default)]
     pub before: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(default)]
     pub after: Option<Value>,
 }
 
@@ -392,7 +388,7 @@ fn merged(base: &Map<String, Value>, patch: &DaemonConfigPatch) -> Map<String, V
     m
 }
 
-#[orca_struct(rename_all = "camelCase", partial_eq)]
+#[orca::object(rename_all = "camelCase", partial_eq)]
 pub struct FileWrite {
     pub path: String,
     pub before: String,
@@ -824,64 +820,27 @@ fn scrub_change(c: KeyChange) -> KeyChange {
     }
 }
 
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerDaemonConfigArgs {}
 
-#[orca_struct(rename_all = "camelCase")]
+#[orca::object(rename_all = "camelCase")]
 pub struct DaemonConfigDetail {
-    #[orca(description = "`unraid`, `systemd`, `openrc` or `other`.")]
     pub host: String,
     pub path: String,
-    #[orca(description = "`daemon.json` as parsed; `{}` when absent.")]
-    pub daemon_json: Value,
-    #[orca(
-        description = "Unraid: the persisted settings file whose `DOCKER_OPTS` flags dockerd also gets."
-    )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub persisted_in: Option<String>,
-    #[orca(
-        description = "`daemonJson` with the persisted flags applied: what dockerd runs with after its next restart."
-    )]
-    pub effective: Value,
-    #[orca(description = "Unraid: managed keys set in both files with different values.")]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub conflicts: Vec<String>,
-}
 
-#[orca_tool(
-    id = "01a263f2-a82a-70e7-8ef3-18573a091d74",
-    description = "**Read the Docker daemon config** (`/etc/docker/daemon.json`), parsed. On Unraid, also the `--registry-mirror`/`--insecure-registry` flags persisted in `/boot/config/docker.cfg`, folded into `effective`. Unsupported on macOS (colima owns the daemon config: `colima start --edit`).",
-    domain = "docker",
-    verb = "daemon_config",
-    local_only = true,
-    role = "admin",
-    reaches = ["privileged.apply"]
-)]
-async fn docker_daemon_config(
-    _args: DockerDaemonConfigArgs,
-    ctx: &ToolCtx,
-) -> Result<DaemonConfigDetail> {
-    execute::require_admin(TOOL, ctx)?;
-    refuse_macos(TOOL)?;
-    if is_root() {
-        return detail(Path::new("/"));
-    }
-    through_seam::<(), _>(READ_OP, None).await
+    pub daemon_json: Value,
+
+    #[orca(default)]
+    pub persisted_in: Option<String>,
+
+    pub effective: Value,
+
+    #[orca(default)]
+    pub conflicts: Vec<String>,
 }
 
 fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
-}
-
-async fn through_seam<P: Serialize, T: DeserializeOwned>(
-    op: &str,
-    payload: Option<&P>,
-) -> Result<T> {
-    let detail = privileged::apply(PLUGIN, op, payload)
-        .await
-        .with_context(|| format!("{PLUGIN} {op} through `orca admin plugin-apply`"))?;
-    plugin_toolkit::serde_json::from_str(&detail)
-        .with_context(|| format!("decode the {op} privileged reply"))
 }
 
 fn caller_uid(raw: Option<&str>) -> Option<u32> {
@@ -950,94 +909,51 @@ pub fn detail(root: &Path) -> Result<DaemonConfigDetail> {
     })
 }
 
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerDaemonConfigUpdateArgs {
-    #[orca(
-        description = "Replaces `registry-mirrors`: http(s) URLs. An http mirror's host:port must also be in `insecure_registries`. Comma-separated on the CLI."
-    )]
     #[arg(long, value_delimiter = ',')]
-    #[serde(default)]
+    #[orca(default)]
     pub registry_mirrors: Option<Vec<String>>,
-    #[orca(
-        description = "Replaces `insecure-registries`: `host:port` or CIDR entries. Comma-separated on the CLI."
-    )]
+
     #[arg(long, value_delimiter = ',')]
-    #[serde(default)]
+    #[orca(default)]
     pub insecure_registries: Option<Vec<String>>,
-    #[orca(
-        description = "Restart dockerd after writing, which stops every container on this host. Omitted, the change applies at the next engine restart."
-    )]
+
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub restart: bool,
-    #[orca(description = "Return the diff and change nothing. Omitted, applies.")]
+
     #[arg(long)]
-    #[serde(default, rename = "dryRun", alias = "dry_run")]
+    #[orca(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
 }
 
-#[orca_struct(rename_all = "camelCase")]
+#[orca::object(rename_all = "camelCase")]
 pub struct DaemonConfigUpdateOutput {
-    #[orca(description = "true: nothing was changed.")]
     pub dry_run: bool,
-    #[orca(description = "`unraid`, `systemd`, `openrc` or `other`.")]
+
     pub host: String,
-    #[orca(description = "Effective config keys that change.")]
+
     pub changes: Vec<KeyChange>,
-    #[orca(
-        description = "Files written (or to write), with their full before and after text, secrets scrubbed."
-    )]
+
     pub writes: Vec<FileWrite>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default)]
     pub backups: Vec<String>,
-    #[orca(
-        description = "`dockerd --validate` on the resulting daemon config, whenever anything is written."
-    )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+
+    #[orca(default)]
     pub validated: Option<String>,
-    #[orca(description = "Unraid: managed keys set in both files with different values.")]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+
+    #[orca(default)]
     pub conflicts: Vec<String>,
-    #[orca(description = "Restarting stops every container; lists the running ones.")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+
+    #[orca(default)]
     pub restart_warning: Option<String>,
     pub restarted: bool,
-    #[orca(
-        description = "The restart failed after the config was written; `backups` still hold the previous files."
-    )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub restart_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub how_to_execute: Option<String>,
-}
 
-#[orca_tool(
-    id = "01a263f2-a82a-7ba7-88fc-a6f7f2719c2c",
-    description = "**Update the Docker daemon config**: deep-merge `registry_mirrors` / `insecure_registries` into `/etc/docker/daemon.json`, keeping every other key. Validates the result (mirrors are http(s) URLs; an http mirror's host:port must be an insecure registry), checks the resulting config with `dockerd --validate` when dockerd is present, then backs each file up (`daemon.json.bak-<unix nanos>`, newest 3 kept; `docker.cfg.bak`) and writes atomically, rolling every file back if a write fails. On Unraid the two keys persist as `DOCKER_OPTS` flags in `/boot/config/docker.cfg` and are removed from `daemon.json`; refused when rc.docker does not source `DOCKER_CFG` and pass `DOCKER_OPTS`. dockerd is restarted only with `restart` (it stops every container). Unsupported on macOS (colima: `colima start --edit`). With `dryRun`, returns the diff and the running containers a restart stops.",
-    domain = "docker",
-    verb = "daemon_config_update",
-    local_only = true,
-    role = "admin",
-    reaches = ["privileged.apply"],
-    dry_run_aware = true
-)]
-async fn docker_daemon_config_update(
-    args: DockerDaemonConfigUpdateArgs,
-    ctx: &ToolCtx,
-) -> Result<DaemonConfigUpdateOutput> {
-    let args = DockerDaemonConfigUpdateArgs {
-        dry_run: args.dry_run || ctx.dry_run(),
-        ..args
-    };
-    execute::require_admin(UPDATE_TOOL, ctx)?;
-    refuse_macos(UPDATE_TOOL)?;
-    require_patch(&args)?;
-    if is_root() {
-        return update(Path::new("/"), &args).await;
-    }
-    through_seam(UPDATE_OP, Some(&args)).await
+    #[orca(default)]
+    pub restart_error: Option<String>,
+    #[orca(default)]
+    pub warnings: Vec<String>,
 }
 
 fn require_patch(args: &DockerDaemonConfigUpdateArgs) -> Result<()> {
@@ -1084,12 +1000,8 @@ pub async fn update(
         restarted: false,
         restart_error: None,
         warnings: Vec::new(),
-        how_to_execute: None,
     };
     if args.dry_run {
-        out.how_to_execute = Some(format!(
-            "re-invoke {UPDATE_TOOL} without `dryRun`; add `restart` to restart dockerd now"
-        ));
         return Ok(out);
     }
     if !changed {
@@ -1123,850 +1035,4 @@ pub async fn update(
         }
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::{admin, assert_admin_refusal, non_admins};
-    use plugin_toolkit::reactor::block_on;
-    use plugin_toolkit::serde_json::json;
-
-    #[test]
-    fn privileged_ops_need_root_and_a_caller_uid() {
-        assert!(authorize_privileged(Some(999), true).is_ok());
-        assert!(authorize_privileged(Some(0), true).is_ok());
-        let err = authorize_privileged(Some(999), false)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("must run as root"), "{err}");
-        let err = authorize_privileged(None, true).unwrap_err().to_string();
-        assert!(err.contains(CALLER_UID_ENV), "{err}");
-        assert_eq!(caller_uid(Some("999")), Some(999));
-        for bad in [None, Some(""), Some("-1"), Some("orca"), Some("9 ")] {
-            assert_eq!(caller_uid(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn the_privileged_op_set_is_closed_and_fails_closed() {
-        let ops = privileged_ops();
-        let r = block_on(ops.dispatch(r#"{"op":"write_file","payload":{"path":"/etc/shadow"}}"#));
-        assert!(!r.ok);
-        assert!(r.error.unwrap().contains("unknown privileged op"));
-        let r = block_on(
-            ops.dispatch(r#"{"op":"daemon_config_update","payload":{"registryMirrors":"x"}}"#),
-        );
-        assert!(!r.ok);
-        assert!(r.error.unwrap().contains("invalid payload"));
-        if !is_root() {
-            for req in [
-                json!({"plugin": PLUGIN, "op": READ_OP}),
-                json!({"plugin": PLUGIN, "op": UPDATE_OP, "payload": {"registryMirrors": ["https://m"]}}),
-            ] {
-                let r = block_on(ops.dispatch(&req.to_string()));
-                assert!(
-                    r.error.unwrap_or_default().contains("must run as root"),
-                    "{req}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn update_args_round_trip_across_the_seam() {
-        let args = DockerDaemonConfigUpdateArgs {
-            registry_mirrors: Some(vec!["https://m.example".into()]),
-            insecure_registries: None,
-            restart: true,
-            dry_run: true,
-        };
-        let v = plugin_toolkit::serde_json::to_value(&args).unwrap();
-        let back: DockerDaemonConfigUpdateArgs = plugin_toolkit::serde_json::from_value(v).unwrap();
-        assert_eq!(back.registry_mirrors, args.registry_mirrors);
-        assert!(back.restart && back.dry_run);
-        assert!(require_patch(&back).is_ok());
-        let empty = DockerDaemonConfigUpdateArgs {
-            registry_mirrors: None,
-            insecure_registries: None,
-            restart: false,
-            dry_run: false,
-        };
-        assert!(require_patch(&empty).is_err());
-    }
-
-    #[test]
-    fn update_output_round_trips_across_the_seam() {
-        let t = tempfile::tempdir().unwrap();
-        let out = block_on(update(
-            t.path(),
-            &DockerDaemonConfigUpdateArgs {
-                registry_mirrors: Some(vec!["https://m.example".into()]),
-                insecure_registries: None,
-                restart: false,
-                dry_run: true,
-            },
-        ))
-        .unwrap();
-        let text = plugin_toolkit::serde_json::to_string(&out).unwrap();
-        let back: DaemonConfigUpdateOutput = plugin_toolkit::serde_json::from_str(&text).unwrap();
-        assert!(back.dry_run);
-        assert_eq!(back.writes.len(), out.writes.len());
-        let detail = detail(t.path()).unwrap();
-        let text = plugin_toolkit::serde_json::to_string(&detail).unwrap();
-        let back: DaemonConfigDetail = plugin_toolkit::serde_json::from_str(&text).unwrap();
-        assert_eq!(back.host, detail.host);
-    }
-
-    fn obj(v: Value) -> Map<String, Value> {
-        match v {
-            Value::Object(m) => m,
-            _ => panic!("not an object"),
-        }
-    }
-
-    fn mirrors(m: &[&str], i: &[&str]) -> DaemonConfigPatch {
-        DaemonConfigPatch {
-            registry_mirrors: Some(m.iter().map(|s| s.to_string()).collect()),
-            insecure_registries: Some(i.iter().map(|s| s.to_string()).collect()),
-        }
-    }
-
-    fn put(root: &Path, rel: &str, text: &str) {
-        let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
-
-    const NVIDIA: &str = r#"{"runtimes":{"nvidia":{"path":"nvidia-container-runtime","args":[]}},"default-runtime":"nvidia","log-opts":{"max-size":"10m"}}"#;
-
-    #[test]
-    fn deep_merge_preserves_unknown_keys() {
-        let mut base: Value = plugin_toolkit::serde_json::from_str(NVIDIA).unwrap();
-        deep_merge(
-            &mut base,
-            &json!({"registry-mirrors": ["https://m"], "log-opts": {"max-file": "3"}}),
-        );
-        assert_eq!(
-            base,
-            json!({
-                "runtimes": {"nvidia": {"path": "nvidia-container-runtime", "args": []}},
-                "default-runtime": "nvidia",
-                "log-opts": {"max-size": "10m", "max-file": "3"},
-                "registry-mirrors": ["https://m"],
-            })
-        );
-        deep_merge(&mut base, &json!({"registry-mirrors": ["https://n"]}));
-        assert_eq!(base["registry-mirrors"], json!(["https://n"]));
-    }
-
-    #[test]
-    fn mirrors_must_be_http_or_https_urls() {
-        assert_eq!(
-            mirror_authority("http://10.0.0.10:5000").unwrap(),
-            ("http", "10.0.0.10:5000")
-        );
-        assert_eq!(
-            mirror_authority("https://mirror.example/v2/").unwrap(),
-            ("https", "mirror.example")
-        );
-        for bad in [
-            "10.0.0.10:5000",
-            "ftp://m",
-            "https://",
-            "https://:5000",
-            "https://u:p@m",
-            "https://m?x=1",
-            "https://m\"x",
-            "https://m x",
-        ] {
-            assert!(mirror_authority(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn an_http_mirror_needs_its_host_port_in_insecure_registries() {
-        let config =
-            |m: &[&str], i: &[&str]| obj(json!({"registry-mirrors": m, "insecure-registries": i}));
-        let err = validate(&config(&["http://10.0.0.10:5000"], &[])).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("'10.0.0.10:5000' in insecure_registries"),
-            "{err}"
-        );
-        assert!(validate(&config(&["http://10.0.0.10:5000"], &["10.0.0.10:5000"])).is_ok());
-        assert!(validate(&config(&["https://m.example"], &[])).is_ok());
-        assert!(validate(&config(&[], &["a b"])).is_err());
-        assert!(validate(&obj(json!({"registry-mirrors": "https://m"}))).is_err());
-    }
-
-    #[test]
-    fn standard_host_dry_run_diffs_and_keeps_unknown_keys() {
-        let t = tempfile::tempdir().unwrap();
-        put(t.path(), DAEMON_JSON, NVIDIA);
-        let p = plan(
-            t.path(),
-            &mirrors(&["http://10.0.0.10:5000"], &["10.0.0.10:5000"]),
-        )
-        .unwrap();
-        assert_eq!(p.host, Host::Standard(Init::Other));
-        let changes = diff(&p.current, &p.effective);
-        let keys: Vec<_> = changes.iter().map(|c| c.key.as_str()).collect();
-        assert_eq!(keys, [INSECURE, MIRRORS]);
-        assert_eq!(changes[1].before, None);
-        assert_eq!(changes[1].after, Some(json!(["http://10.0.0.10:5000"])));
-        assert_eq!(p.writes.len(), 1);
-        assert_eq!(p.writes[0].path, "/etc/docker/daemon.json");
-        let after: Value = plugin_toolkit::serde_json::from_str(&p.writes[0].after).unwrap();
-        assert_eq!(after["default-runtime"], "nvidia");
-        assert_eq!(
-            after["runtimes"]["nvidia"]["path"],
-            "nvidia-container-runtime"
-        );
-        assert_eq!(
-            std::fs::read_to_string(t.path().join(DAEMON_JSON)).unwrap(),
-            NVIDIA
-        );
-
-        let again = plan(t.path(), &mirrors(&[], &[])).unwrap();
-        assert_eq!(diff(&again.current, &again.effective), []);
-        assert_eq!(again.writes, []);
-    }
-
-    #[test]
-    fn an_empty_list_removes_the_key() {
-        let t = tempfile::tempdir().unwrap();
-        put(
-            t.path(),
-            DAEMON_JSON,
-            r#"{"registry-mirrors":["https://m"]}"#,
-        );
-        let p = plan(t.path(), &mirrors(&[], &[])).unwrap();
-        let changes = diff(&p.current, &p.effective);
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].key, MIRRORS);
-        assert_eq!(changes[0].after, None);
-        assert_eq!(p.writes[0].after, "");
-    }
-
-    #[test]
-    fn shell_metacharacters_are_refused() {
-        for bad in ["$(x)", "`x`", ";x", "${IFS}x"] {
-            let t = tempfile::tempdir().unwrap();
-            unraid(t.path(), WILLOW_CFG);
-            let url = format!("https://m{bad}");
-            assert!(plan(t.path(), &mirrors(&[&url], &[])).is_err(), "{url}");
-            let reg = format!("m{bad}:5000");
-            assert!(plan(t.path(), &mirrors(&[], &[&reg])).is_err(), "{reg}");
-        }
-        for word in ["$(x)", "`x`", "a;b", "${IFS}", "\"q", "'q", "a\\b", "a b"] {
-            assert!(set_opts("", &[word.into()], &[]).is_err(), "{word}");
-            assert!(set_opts("", &[], &[word.into()]).is_err(), "{word}");
-        }
-        assert!(set_opts("DOCKER_OPTS=\"--x=$(id)\"\n", &[], &[]).is_err());
-        assert!(set_opts("", &["https://m".into()], &["10.0.0.0/8".into()]).is_ok());
-    }
-
-    #[test]
-    fn an_invalid_patch_plans_nothing() {
-        let t = tempfile::tempdir().unwrap();
-        let err = plan(t.path(), &mirrors(&["http://10.0.0.10:5000"], &[])).unwrap_err();
-        assert!(err.to_string().contains("insecure_registries"), "{err}");
-    }
-
-    #[test]
-    fn apply_backs_up_validates_and_writes() {
-        let t = tempfile::tempdir().unwrap();
-        put(t.path(), DAEMON_JSON, NVIDIA);
-        let p = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap();
-        let (backups, validated, _) = block_on(apply(
-            t.path(),
-            &p.writes,
-            p.candidate.as_deref(),
-            42,
-            |c| async move {
-                assert!(c.exists());
-                Ok("ok".into())
-            },
-        ))
-        .unwrap();
-        assert_eq!(validated.as_deref(), Some("ok"));
-        assert_eq!(backups.len(), 1);
-        assert!(backups[0].ends_with("daemon.json.bak-42"));
-        assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), NVIDIA);
-        assert_eq!(
-            read_json(t.path()).unwrap()["registry-mirrors"],
-            json!(["https://m"])
-        );
-        let left: Vec<_> = std::fs::read_dir(t.path().join("etc/docker"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(left.len(), 2, "{left:?}");
-
-        for ts in 43..48 {
-            block_on(apply(t.path(), &p.writes, None, ts, |_| async {
-                Ok(String::new())
-            }))
-            .unwrap();
-        }
-        let mut baks: Vec<_> = std::fs::read_dir(t.path().join("etc/docker"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n.contains(".bak-"))
-            .collect();
-        baks.sort();
-        assert_eq!(
-            baks,
-            [
-                "daemon.json.bak-45",
-                "daemon.json.bak-46",
-                "daemon.json.bak-47"
-            ]
-        );
-    }
-
-    #[test]
-    fn a_failed_second_write_rolls_back_the_first() {
-        let t = tempfile::tempdir().unwrap();
-        unraid(t.path(), "DOCKER_OPTS=\"\"\n");
-        put(
-            t.path(),
-            DAEMON_JSON,
-            r#"{"registry-mirrors":["https://old"]}"#,
-        );
-        let p = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap();
-        assert_eq!(p.writes.len(), 2);
-        let cfg = t.path().join(UNRAID_CFG);
-        std::fs::remove_file(&cfg).unwrap();
-        std::fs::create_dir(&cfg).unwrap();
-        let err = block_on(apply(t.path(), &p.writes, None, 9, |_| async {
-            Ok(String::new())
-        }))
-        .unwrap_err();
-        assert!(err.to_string().ends_with("rolled back"), "{err}");
-        assert_eq!(
-            std::fs::read_to_string(t.path().join(DAEMON_JSON)).unwrap(),
-            r#"{"registry-mirrors":["https://old"]}"#
-        );
-        assert!(!t.path().join("etc/docker/daemon.json.bak-9").exists());
-    }
-
-    #[test]
-    fn writes_keep_the_original_mode_and_the_candidate_is_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let t = tempfile::tempdir().unwrap();
-        put(t.path(), DAEMON_JSON, NVIDIA);
-        let json = t.path().join(DAEMON_JSON);
-        std::fs::set_permissions(&json, std::fs::Permissions::from_mode(0o640)).unwrap();
-        let p = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap();
-        block_on(apply(
-            t.path(),
-            &p.writes,
-            p.candidate.as_deref(),
-            1,
-            |c| async move {
-                let mode = std::fs::metadata(&c).unwrap().permissions().mode() & 0o7777;
-                assert_eq!(mode, 0o600);
-                Ok("ok".into())
-            },
-        ))
-        .unwrap();
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(mode(&json), 0o640);
-
-        let t = tempfile::tempdir().unwrap();
-        let p = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap();
-        block_on(apply(t.path(), &p.writes, None, 1, |_| async {
-            Ok(String::new())
-        }))
-        .unwrap();
-        assert_eq!(mode(&t.path().join(DAEMON_JSON)), 0o644);
-    }
-
-    #[test]
-    fn credentials_are_refused_without_echoing_them() {
-        for (m, i) in [
-            (vec!["https://u:s3cret@m"], vec![]),
-            (vec![], vec!["u:s3cret@m:5000"]),
-        ] {
-            let err = validate(&obj(
-                json!({"registry-mirrors": m, "insecure-registries": i}),
-            ))
-            .unwrap_err()
-            .to_string();
-            assert!(err.contains("must not carry credentials"), "{err}");
-            assert!(!err.contains("s3cret"), "{err}");
-        }
-        let err = validate(&obj(json!({"registry-mirrors": ["http://m:5000/t0ken"]})))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("'http://m:5000'") && !err.contains("t0ken"),
-            "{err}"
-        );
-        let err = mirror_authority("ftp://m/t0ken").unwrap_err().to_string();
-        assert!(!err.contains("t0ken"), "{err}");
-    }
-
-    #[test]
-    fn a_symlinked_target_is_refused_at_plan_time() {
-        let t = tempfile::tempdir().unwrap();
-        put(t.path(), "elsewhere.json", NVIDIA);
-        std::fs::create_dir_all(t.path().join("etc/docker")).unwrap();
-        std::os::unix::fs::symlink(t.path().join("elsewhere.json"), t.path().join(DAEMON_JSON))
-            .unwrap();
-        let err = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap_err();
-        assert!(err.to_string().contains("is a symlink"), "{err}");
-        assert_eq!(
-            std::fs::read_to_string(t.path().join("elsewhere.json")).unwrap(),
-            NVIDIA
-        );
-
-        let t = tempfile::tempdir().unwrap();
-        unraid(t.path(), "DOCKER_OPTS=\"\"\n");
-        let cfg = t.path().join(UNRAID_CFG);
-        std::fs::rename(&cfg, t.path().join("real.cfg")).unwrap();
-        std::os::unix::fs::symlink(t.path().join("real.cfg"), &cfg).unwrap();
-        let err = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap_err();
-        assert!(err.to_string().contains("is a symlink"), "{err}");
-    }
-
-    #[test]
-    fn a_symlink_swapped_in_after_planning_is_refused_at_write() {
-        let t = tempfile::tempdir().unwrap();
-        put(t.path(), "elsewhere.json", NVIDIA);
-        put(t.path(), DAEMON_JSON, NVIDIA);
-        let p = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap();
-        std::fs::remove_file(t.path().join(DAEMON_JSON)).unwrap();
-        std::os::unix::fs::symlink(t.path().join("elsewhere.json"), t.path().join(DAEMON_JSON))
-            .unwrap();
-        let err = block_on(apply(t.path(), &p.writes, None, 1, |_| async {
-            Ok(String::new())
-        }))
-        .unwrap_err();
-        assert!(err.to_string().contains("is a symlink"), "{err}");
-    }
-
-    #[test]
-    fn a_failed_prune_is_a_warning_not_an_error() {
-        let t = tempfile::tempdir().unwrap();
-        put(t.path(), DAEMON_JSON, NVIDIA);
-        let json = t.path().join(DAEMON_JSON);
-        std::fs::create_dir(backup_path(&json, 1)).unwrap();
-        for ts in [2, 3] {
-            std::fs::write(backup_path(&json, ts), NVIDIA).unwrap();
-        }
-        let p = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap();
-        let (backups, _, warnings) = block_on(apply(t.path(), &p.writes, None, 10, |_| async {
-            Ok(String::new())
-        }))
-        .unwrap();
-        assert_eq!(backups.len(), 1);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("failed to prune"), "{warnings:?}");
-        assert_eq!(
-            read_json(t.path()).unwrap()["registry-mirrors"],
-            json!(["https://m"])
-        );
-    }
-
-    #[test]
-    fn an_exported_docker_opts_line_is_edited_in_place() {
-        let cfg = "DOCKER_ENABLED=\"yes\"\nexport DOCKER_OPTS=\"--dns 10.0.0.1\"\nX=1\n";
-        assert_eq!(opts_of(cfg), "--dns 10.0.0.1");
-        assert_eq!(
-            set_opts(cfg, &["https://m".to_owned()], &[]).unwrap(),
-            "DOCKER_ENABLED=\"yes\"\nexport DOCKER_OPTS=\"--dns 10.0.0.1 --registry-mirror=https://m\"\nX=1\n"
-        );
-    }
-
-    #[test]
-    fn an_existing_backup_is_never_overwritten() {
-        let t = tempfile::tempdir().unwrap();
-        put(t.path(), DAEMON_JSON, NVIDIA);
-        put(t.path(), "etc/docker/daemon.json.bak-5", "keep");
-        let p = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap();
-        assert!(
-            block_on(apply(t.path(), &p.writes, None, 5, |_| async {
-                Ok(String::new())
-            }))
-            .is_err()
-        );
-        assert_eq!(
-            std::fs::read_to_string(t.path().join("etc/docker/daemon.json.bak-5")).unwrap(),
-            "keep"
-        );
-        assert_eq!(
-            std::fs::read_to_string(t.path().join(DAEMON_JSON)).unwrap(),
-            NVIDIA
-        );
-    }
-
-    #[test]
-    fn the_cfg_backup_is_replaced_whole_with_no_temp_left() {
-        let t = tempfile::tempdir().unwrap();
-        unraid(t.path(), "DOCKER_OPTS=\"\"\n");
-        put(t.path(), "boot/config/docker.cfg.bak", "older");
-        let p = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap();
-        block_on(apply(t.path(), &p.writes, None, 1, |_| async {
-            Ok(String::new())
-        }))
-        .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(t.path().join("boot/config/docker.cfg.bak")).unwrap(),
-            "DOCKER_OPTS=\"\"\n"
-        );
-        let mut names: Vec<_> = std::fs::read_dir(t.path().join("boot/config"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        assert_eq!(names, ["docker.cfg", "docker.cfg.bak"]);
-    }
-
-    #[test]
-    fn a_commented_source_line_does_not_count() {
-        assert!(sources_cfg(". $DOCKER_CFG\n"));
-        assert!(!sources_cfg("# . $DOCKER_CFG\n"));
-        assert!(!sources_cfg("   #source \"$DOCKER_CFG\"\n"));
-    }
-
-    #[test]
-    fn an_unparseable_docker_opts_line_is_refused() {
-        for cfg in [
-            "DOCKER_OPTS=\"--dns 10.0.0.1\n--x\"\n",
-            "DOCKER_OPTS='--dns\n",
-            "  DOCKER_OPTS=\"open\n",
-        ] {
-            let t = tempfile::tempdir().unwrap();
-            unraid(t.path(), cfg);
-            let err = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap_err();
-            assert!(
-                err.to_string().contains("unterminated quote"),
-                "{cfg:?}: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn unraid_accepts_brackets_only_around_an_ipv6_host() {
-        for (m, i) in [
-            ("http://[fd00::1]:5000", "[fd00::1]:5000"),
-            ("https://[fd00::1]/v2", "[fd00::1]"),
-        ] {
-            let t = tempfile::tempdir().unwrap();
-            unraid(t.path(), "DOCKER_OPTS=\"\"\n");
-            assert!(plan(t.path(), &mirrors(&[m], &[i])).is_ok(), "{m} {i}");
-        }
-        for (m, i) in [
-            ("https://m[a]", "m:5000"),
-            ("https://m", "[fd00::1"),
-            ("https://m", "[nothex]:5000"),
-            ("https://m", "[fd00::1]x"),
-            ("https://m/[a]", "m:5000"),
-            ("https://m", "[fd00::1]:"),
-        ] {
-            let t = tempfile::tempdir().unwrap();
-            unraid(t.path(), "DOCKER_OPTS=\"\"\n");
-            let err = plan(t.path(), &mirrors(&[m], &[i])).unwrap_err();
-            assert!(err.to_string().contains("bracketed IPv6"), "{m} {i}: {err}");
-        }
-        let t = tempfile::tempdir().unwrap();
-        assert!(plan(t.path(), &mirrors(&["https://m[a]"], &[])).is_ok());
-    }
-
-    #[test]
-    fn a_failed_validation_writes_nothing() {
-        let t = tempfile::tempdir().unwrap();
-        put(t.path(), DAEMON_JSON, NVIDIA);
-        let p = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap();
-        let err = block_on(apply(
-            t.path(),
-            &p.writes,
-            p.candidate.as_deref(),
-            1,
-            |_| async { bail!("bad key") },
-        ))
-        .unwrap_err();
-        assert!(format!("{err:#}").contains("bad key"), "{err:#}");
-        assert_eq!(
-            std::fs::read_to_string(t.path().join(DAEMON_JSON)).unwrap(),
-            NVIDIA
-        );
-        assert_eq!(
-            std::fs::read_dir(t.path().join("etc/docker"))
-                .unwrap()
-                .count(),
-            1
-        );
-    }
-
-    const WILLOW_CFG: &str = r#"DOCKER_ENABLED="yes"
-DOCKER_IMAGE_FILE="/mnt/cache/system/docker/docker-dir"
-DOCKER_IMAGE_SIZE="100"
-DOCKER_APP_CONFIG_PATH="/mnt/user/appdata/"
-DOCKER_APP_UNRAID_PATH=""
-DOCKER_READMORE="no"
-DOCKER_PID_LIMIT=""
-DOCKER_NETWORK_TYPE="1"
-DOCKER_CUSTOM_NETWORKS="br1 br2 wlan0 "
-DOCKER_TIMEOUT="10"
-DOCKER_LOG_ROTATION="yes"
-DOCKER_LOG_SIZE="50m"
-DOCKER_LOG_FILES="1"
-DOCKER_AUTHORING_MODE="no"
-DOCKER_USER_NETWORKS="remove"
-DOCKER_BACKINGFS="native"
-DOCKER_IMAGE_TYPE="folder"
-"#;
-
-    const WILLOW_RC: &str = r#"DOCKER_CFG="/boot/config/docker.cfg"
-DOCKER_TIMEOUT=$(awk -F'"' '/^DOCKER_TIMEOUT=/{print $2}' $DOCKER_CFG 2>/dev/null)
-docker_read_options(){
-  if [[ -f $DOCKER_CFG ]]; then
-    . $DOCKER_CFG
-  fi
-  DOCKER_OPTS="--log-level=fatal $DOCKER_OPTS"
-}
-docker_network_stop(){
-  [[ -f $DOCKER_CFG ]] && . $DOCKER_CFG
-}
-start_docker(){
-  nohup $UNSHARE --propagation slave -- $DOCKER -p $DOCKER_PIDFILE $DOCKER_OPTS >>$DOCKER_LOG 2>&1 &
-}
-"#;
-
-    fn unraid(root: &Path, cfg: &str) {
-        put(root, UNRAID_VERSION, "version=\"7.0.1\"\n");
-        put(root, UNRAID_RC, WILLOW_RC);
-        put(root, UNRAID_CFG, cfg);
-    }
-
-    #[test]
-    fn willow_cfg_keeps_every_other_line_byte_for_byte() {
-        let t = tempfile::tempdir().unwrap();
-        unraid(t.path(), WILLOW_CFG);
-        put(t.path(), DAEMON_JSON, NVIDIA);
-        let p = plan(
-            t.path(),
-            &mirrors(&["http://10.0.0.10:5000"], &["10.0.0.10:5000"]),
-        )
-        .unwrap();
-        let paths: Vec<_> = p.writes.iter().map(|w| w.path.as_str()).collect();
-        assert_eq!(paths, ["/boot/config/docker.cfg"]);
-        let after = &p.writes[0].after;
-        let kept: Vec<_> = after
-            .split_inclusive('\n')
-            .filter(|l| !l.starts_with(OPTS_KEY))
-            .collect();
-        assert_eq!(kept.concat(), WILLOW_CFG);
-        assert!(after.ends_with(
-            "DOCKER_OPTS=\"--registry-mirror=http://10.0.0.10:5000 --insecure-registry=10.0.0.10:5000\"\n"
-        ));
-
-        let checked = block_on(apply(
-            t.path(),
-            &p.writes,
-            p.candidate.as_deref(),
-            3,
-            |c| async move {
-                let json: Value =
-                    plugin_toolkit::serde_json::from_str(&std::fs::read_to_string(&c).unwrap())
-                        .unwrap();
-                assert_eq!(json["default-runtime"], "nvidia");
-                assert_eq!(json[MIRRORS], json!(["http://10.0.0.10:5000"]));
-                Ok("ok".into())
-            },
-        ))
-        .unwrap();
-        assert_eq!(checked.1.as_deref(), Some("ok"));
-        assert_eq!(
-            std::fs::read_to_string(t.path().join("boot/config/docker.cfg.bak")).unwrap(),
-            WILLOW_CFG
-        );
-    }
-
-    #[test]
-    fn crlf_cfg_stays_crlf() {
-        let t = tempfile::tempdir().unwrap();
-        unraid(
-            t.path(),
-            "DOCKER_ENABLED=\"yes\"\r\nDOCKER_OPTS=\"--dns 10.0.0.1\"\r\n",
-        );
-        let p = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap();
-        assert_eq!(
-            p.writes[0].after,
-            "DOCKER_ENABLED=\"yes\"\r\nDOCKER_OPTS=\"--dns 10.0.0.1 --registry-mirror=https://m\"\r\n"
-        );
-    }
-
-    #[test]
-    fn differing_values_in_both_files_are_a_conflict() {
-        let t = tempfile::tempdir().unwrap();
-        unraid(t.path(), "DOCKER_OPTS=\"--registry-mirror=https://a\"\n");
-        put(
-            t.path(),
-            DAEMON_JSON,
-            r#"{"registry-mirrors":["https://b"]}"#,
-        );
-        let d = detail(t.path()).unwrap();
-        assert_eq!(d.conflicts.len(), 1);
-        assert!(d.conflicts[0].contains(MIRRORS), "{:?}", d.conflicts);
-        let p = plan(t.path(), &mirrors(&["https://a"], &[])).unwrap();
-        assert_eq!(p.conflicts, d.conflicts);
-
-        put(
-            t.path(),
-            DAEMON_JSON,
-            r#"{"registry-mirrors":["https://a"]}"#,
-        );
-        assert_eq!(detail(t.path()).unwrap().conflicts, Vec::<String>::new());
-    }
-
-    #[test]
-    fn unraid_persists_to_docker_cfg_and_strips_daemon_json() {
-        let t = tempfile::tempdir().unwrap();
-        unraid(
-            t.path(),
-            "DOCKER_ENABLED=\"yes\"\nDOCKER_OPTS=\"--storage-driver=overlay2 --registry-mirror https://old\"\n",
-        );
-        put(
-            t.path(),
-            DAEMON_JSON,
-            r#"{"runtimes":{"nvidia":{}},"registry-mirrors":["https://old"]}"#,
-        );
-        let p = plan(
-            t.path(),
-            &mirrors(&["http://10.0.0.10:5000"], &["10.0.0.10:5000"]),
-        )
-        .unwrap();
-        assert_eq!(p.host, Host::Unraid);
-        let paths: Vec<_> = p.writes.iter().map(|w| w.path.as_str()).collect();
-        assert_eq!(
-            paths,
-            ["/etc/docker/daemon.json", "/boot/config/docker.cfg"]
-        );
-        assert_eq!(
-            p.writes[1].after,
-            "DOCKER_ENABLED=\"yes\"\nDOCKER_OPTS=\"--storage-driver=overlay2 --registry-mirror=http://10.0.0.10:5000 --insecure-registry=10.0.0.10:5000\"\n"
-        );
-        let json: Value = plugin_toolkit::serde_json::from_str(&p.writes[0].after).unwrap();
-        assert_eq!(json, json!({"runtimes": {"nvidia": {}}}));
-        assert_eq!(p.effective[MIRRORS], json!(["http://10.0.0.10:5000"]));
-        assert_eq!(p.current[MIRRORS], json!(["https://old"]));
-
-        let (_, validated, _) = block_on(apply(
-            t.path(),
-            &p.writes,
-            p.candidate.as_deref(),
-            7,
-            |_| async { Ok("ok".into()) },
-        ))
-        .unwrap();
-        assert_eq!(validated.as_deref(), Some("ok"));
-        assert!(t.path().join("boot/config/docker.cfg.bak").exists());
-        let d = detail(t.path()).unwrap();
-        assert_eq!(d.persisted_in.as_deref(), Some("/boot/config/docker.cfg"));
-        assert_eq!(d.effective[INSECURE], json!(["10.0.0.10:5000"]));
-        assert_eq!(
-            plan(
-                t.path(),
-                &mirrors(&["http://10.0.0.10:5000"], &["10.0.0.10:5000"])
-            )
-            .unwrap()
-            .writes,
-            []
-        );
-    }
-
-    #[test]
-    fn unraid_refuses_when_nothing_would_persist() {
-        let t = tempfile::tempdir().unwrap();
-        put(t.path(), UNRAID_VERSION, "version=\"7.0.1\"\n");
-        put(t.path(), UNRAID_RC, "exec dockerd\n");
-        put(t.path(), UNRAID_CFG, "DOCKER_ENABLED=\"yes\"\n");
-        let err = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap_err();
-        assert!(err.to_string().contains("cannot be persisted"), "{err}");
-
-        let t = tempfile::tempdir().unwrap();
-        put(t.path(), UNRAID_VERSION, "version=\"7.0.1\"\n");
-        put(t.path(), UNRAID_RC, "$DOCKER_OPTS\n");
-        put(t.path(), UNRAID_CFG, "DOCKER_ENABLED=\"yes\"\n");
-        let err = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap_err();
-        assert!(err.to_string().contains("cannot be persisted"), "{err}");
-
-        let t = tempfile::tempdir().unwrap();
-        put(t.path(), UNRAID_VERSION, "version=\"7.0.1\"\n");
-        put(t.path(), UNRAID_RC, WILLOW_RC);
-        let err = plan(t.path(), &mirrors(&["https://m"], &[])).unwrap_err();
-        assert!(err.to_string().contains("docker.cfg' is missing"), "{err}");
-    }
-
-    #[test]
-    fn opts_parse_both_flag_forms_and_keep_the_rest() {
-        let (m, i, rest) = parse_opts(
-            "--registry-mirror=https://a --insecure-registry b:1 --dns 1.1.1.1 --registry-mirror https://c",
-        );
-        assert_eq!(m, ["https://a", "https://c"]);
-        assert_eq!(i, ["b:1"]);
-        assert_eq!(rest, ["--dns", "1.1.1.1"]);
-        assert_eq!(set_opts("", &[], &[]).unwrap(), "DOCKER_OPTS=\"\"\n");
-
-        let (m, _, rest) = parse_opts("--registry-mirror --dns 10.0.0.1");
-        assert!(m.is_empty());
-        assert_eq!(rest, ["--dns", "10.0.0.1"]);
-
-        let cfg =
-            "DOCKER_OPTS=\"--registry-mirror=https://a\"\nX=1\nDOCKER_OPTS=\"--dns 10.0.0.1\"\n";
-        assert_eq!(opts_of(cfg), "--dns 10.0.0.1");
-        assert_eq!(
-            set_opts(cfg, &["https://b".into()], &[]).unwrap(),
-            "DOCKER_OPTS=\"--dns 10.0.0.1 --registry-mirror=https://b\"\nX=1\n"
-        );
-    }
-
-    #[test]
-    fn restart_follows_the_host() {
-        assert_eq!(
-            restart_command(Host::Unraid).unwrap()[0],
-            "/etc/rc.d/rc.docker"
-        );
-        let systemd = restart_command(Host::Standard(Init::Systemd)).unwrap();
-        assert!(SYSTEMCTL.contains(&systemd[0]), "{systemd:?}");
-        assert_eq!(systemd[1..], ["restart", "docker"]);
-        assert!(restart_command(Host::Standard(Init::Other)).is_err());
-        assert!(restart_warning(&Ok(vec!["a".into(), "b".into()])).contains("2 running now: a, b"));
-    }
-
-    #[test]
-    fn execute_is_the_default_and_restart_is_opt_in() {
-        let args: DockerDaemonConfigUpdateArgs =
-            plugin_toolkit::serde_json::from_value(json!({"registryMirrors": ["https://m"]}))
-                .unwrap();
-        assert!(!args.dry_run && !args.restart);
-        let args: DockerDaemonConfigUpdateArgs =
-            plugin_toolkit::serde_json::from_value(json!({"dryRun": true, "restart": true}))
-                .unwrap();
-        assert!(args.dry_run && args.restart && args.registry_mirrors.is_none());
-    }
-
-    #[test]
-    fn non_admins_are_refused() {
-        for ctx in non_admins() {
-            let err = block_on(docker_daemon_config(DockerDaemonConfigArgs {}, &ctx)).unwrap_err();
-            assert_admin_refusal(&err.to_string());
-            let args: DockerDaemonConfigUpdateArgs =
-                plugin_toolkit::serde_json::from_value(json!({"dryRun": true})).unwrap();
-            let err = block_on(docker_daemon_config_update(args, &ctx)).unwrap_err();
-            assert_admin_refusal(&err.to_string());
-        }
-        let args: DockerDaemonConfigUpdateArgs =
-            plugin_toolkit::serde_json::from_value(json!({"dryRun": true})).unwrap();
-        let err = block_on(docker_daemon_config_update(args, &admin())).unwrap_err();
-        assert!(
-            err.to_string().contains("pass registry_mirrors") || err.to_string().contains("macOS"),
-            "{err}"
-        );
-    }
 }

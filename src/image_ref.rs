@@ -1,10 +1,5 @@
-//! Image references: `[registry/]path[:tag][@digest]`, with Docker Hub's
-//! implied registry and `library/` namespace filled in so two spellings of
-//! one image compare equal.
-
 const DOCKER_HUB: &str = "docker.io";
 
-/// One parsed reference. `repository` is normalized as in [`repository`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageRef {
     pub repository: String,
@@ -31,8 +26,6 @@ impl ImageRef {
         self.tag.as_deref().unwrap_or("latest")
     }
 
-    /// `repository@digest` when pinned, else `repository:tag` (`latest` when
-    /// none is named).
     pub fn canonical(&self) -> String {
         match &self.digest {
             Some(d) => format!("{}@{d}", self.repository),
@@ -40,9 +33,6 @@ impl ImageRef {
         }
     }
 
-    /// Whether an image with `repo_tags` and `repo_digests` is the one this
-    /// reference names: by repository and digest when pinned, else by
-    /// repository and tag.
     pub fn matches(&self, repo_tags: &[String], repo_digests: &[String]) -> bool {
         match &self.digest {
             Some(d) => repo_digests.iter().any(|rd| {
@@ -57,8 +47,6 @@ impl ImageRef {
     }
 }
 
-/// `reference` as written without its tag or digest: `ghcr.io/a/b:1` →
-/// `ghcr.io/a/b`.
 pub fn written_repository(reference: &str) -> &str {
     let no_digest = reference.split('@').next().unwrap_or(reference);
     let slash = no_digest.rfind('/').map_or(0, |i| i + 1);
@@ -68,8 +56,6 @@ pub fn written_repository(reference: &str) -> &str {
     }
 }
 
-/// `registry/path` of an image reference with its tag and digest removed,
-/// with Docker Hub's implied registry and `library/` namespace filled in.
 pub fn repository(reference: &str) -> String {
     let name = written_repository(reference);
     let (registry, path) = match name.split_once('/') {

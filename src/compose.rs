@@ -1,7 +1,3 @@
-//! Docker Compose project wrapper. Search for the compose file, list
-//! services, run lifecycle actions, parse `compose ps` output.
-// serde_json::Value is used as a transient intermediate in parse_compose_ps
-// to decode JSON-lines from `docker compose ps`; all outputs are typed structs.
 #![allow(clippy::disallowed_types)]
 
 use std::collections::{HashMap, HashSet};
@@ -11,10 +7,6 @@ use plugin_toolkit::anyhow;
 use plugin_toolkit::serde::{Deserialize, Serialize};
 use plugin_toolkit::serde_json::{self, Value};
 
-/// Compose-layer errors. Hand-rolled Display/Error/From (rather than a
-/// thiserror derive) so the crate carries no path dependency on the derive's
-/// emitted ::thiserror root — every external crate reaches this plugin only
-/// through plugin_toolkit::*.
 #[derive(Debug)]
 pub enum ComposeError {
     NoComposeFile(PathBuf),
@@ -49,7 +41,6 @@ impl From<anyhow::Error> for ComposeError {
     }
 }
 
-/// One row from `docker compose ps --format json`.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct ServiceStatus {
@@ -58,7 +49,6 @@ pub struct ServiceStatus {
     pub ports: Vec<String>,
 }
 
-/// Service with both declaration (name) and runtime status.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 pub struct ServiceSummary {
@@ -69,9 +59,6 @@ pub struct ServiceSummary {
     pub ports: Vec<String>,
 }
 
-/// Override files compose would auto-load next to the compose file, in its
-/// order. Passing `-f` turns auto-loading off, so the first one present must
-/// be passed explicitly.
 pub const OVERRIDE_FILES: &[&str] = &[
     "compose.override.yml",
     "compose.override.yaml",
@@ -79,8 +66,6 @@ pub const OVERRIDE_FILES: &[&str] = &[
     "docker-compose.override.yaml",
 ];
 
-/// The conventional compose file names, in the order [`Compose::find`] tries
-/// them.
 pub const COMPOSE_FILES: &[&str] = &[
     "docker-compose.yml",
     "docker-compose.yaml",
@@ -88,11 +73,8 @@ pub const COMPOSE_FILES: &[&str] = &[
     "compose.yaml",
 ];
 
-/// orca's generated override (ownership labels, converted volumes), passed
-/// last so it applies over the user's files. See [`crate::ownership`].
 pub const ORCA_FILE: &str = "compose.orca.yaml";
 
-/// The override compose auto-loads from `dir`, if any.
 pub fn override_in(dir: &Path) -> Option<PathBuf> {
     OVERRIDE_FILES
         .iter()
@@ -102,7 +84,6 @@ pub fn override_in(dir: &Path) -> Option<PathBuf> {
 
 pub const CONFIG_JSON_ARGS: [&str; 5] = ["--profile", "*", "config", "--format", "json"];
 
-/// A located compose project.
 #[derive(Debug, Clone)]
 pub struct Compose {
     file: PathBuf,
@@ -115,8 +96,6 @@ pub struct Compose {
 }
 
 impl Compose {
-    /// Search `project_path` for the conventional compose filenames. Returns
-    /// `None` when none are present (use [`Compose::open`] to error out).
     pub fn find(project_path: &Path) -> Option<Compose> {
         for name in COMPOSE_FILES {
             if let Some(c) = Compose::at(&project_path.join(name)) {
@@ -126,10 +105,6 @@ impl Compose {
         None
     }
 
-    /// The project of exactly `file`, with the override compose would
-    /// auto-load next to it. [`ORCA_FILE`] is not included: it is passed only
-    /// after it is regenerated ([`crate::ownership::refresh`]), so a stale one
-    /// never breaks a compose call.
     pub fn at(file: &Path) -> Option<Compose> {
         if !file.is_file() {
             return None;
@@ -146,8 +121,6 @@ impl Compose {
         })
     }
 
-    /// Exactly `files` in order, with `env_files` and, when given, the
-    /// project name; nothing is auto-loaded.
     pub fn new(
         files: Vec<PathBuf>,
         env_files: Vec<PathBuf>,
@@ -165,7 +138,6 @@ impl Compose {
         })
     }
 
-    /// Same as [`find`](Self::find) but errors out when nothing is found.
     pub fn open(project_path: &Path) -> Result<Compose, ComposeError> {
         Compose::find(project_path)
             .ok_or_else(|| ComposeError::NoComposeFile(project_path.to_path_buf()))
@@ -175,13 +147,10 @@ impl Compose {
         &self.file
     }
 
-    /// The override file passed after the compose file, if any.
     pub fn override_file(&self) -> Option<&Path> {
         self.override_file.as_deref()
     }
 
-    /// The project with only the user's files, as orca reads it to generate
-    /// [`ORCA_FILE`].
     pub fn without_orca(&self) -> Compose {
         Compose {
             orca_file: None,
@@ -189,7 +158,6 @@ impl Compose {
         }
     }
 
-    /// The project with [`ORCA_FILE`] (next to the compose file) passed last.
     pub fn with_orca(&self, roots: &[String]) -> Result<Compose, ComposeError> {
         let orca_file = self.file.parent().map(|d| d.join(ORCA_FILE));
         if let Some(f) = &orca_file
@@ -207,8 +175,6 @@ impl Compose {
         })
     }
 
-    /// The compose files in `-f` order: the compose file, its override, then
-    /// orca's override.
     pub fn files(&self) -> Vec<&Path> {
         std::iter::once(self.file.as_path())
             .chain(self.override_file.as_deref())
@@ -217,7 +183,6 @@ impl Compose {
             .collect()
     }
 
-    /// `-f <file>` for each of [`files`](Self::files).
     pub fn file_args(&self) -> Vec<String> {
         self.files()
             .into_iter()
@@ -225,7 +190,6 @@ impl Compose {
             .collect()
     }
 
-    /// The same project with every file and env file passed through `f`.
     pub fn map_paths(&self, f: impl Fn(&Path) -> PathBuf) -> Compose {
         Compose {
             file: f(&self.file),
@@ -238,8 +202,6 @@ impl Compose {
         }
     }
 
-    /// The project run from `dir` (`--project-directory`), where compose
-    /// reads the default `.env` and resolves relative paths.
     pub fn with_project_dir(mut self, dir: PathBuf) -> Compose {
         self.project_dir = Some(dir);
         self
@@ -253,14 +215,11 @@ impl Compose {
         &self.env_files
     }
 
-    /// The project with `env` passed as an env file after any listed ones.
     pub fn with_env_file(mut self, env: PathBuf) -> Compose {
         self.env_files.push(env);
         self
     }
 
-    /// The global `compose` arguments: the project name and env files when
-    /// listed, then [`file_args`](Self::file_args).
     pub fn args(&self) -> Vec<String> {
         let mut args = Vec::new();
         if let Some(d) = &self.project_dir {
@@ -279,7 +238,6 @@ impl Compose {
         args
     }
 
-    /// Service names declared in the compose file.
     pub async fn service_names(&self) -> Result<Vec<String>, ComposeError> {
         let out = self.docker(&["config", "--services"]).await?;
         Ok(out
@@ -290,8 +248,6 @@ impl Compose {
             .collect())
     }
 
-    /// Every service name, including ones only enabled by a profile: the set
-    /// compose judges orphans against.
     pub async fn all_service_names(&self) -> Result<Vec<String>, ComposeError> {
         let out = self
             .docker(&["--profile", "*", "config", "--services"])
@@ -304,7 +260,6 @@ impl Compose {
             .collect())
     }
 
-    /// Service names + runtime status from `docker compose ps`.
     pub async fn services(&self) -> Result<Vec<ServiceSummary>, ComposeError> {
         let names = self.service_names().await?;
         let raw = self
@@ -328,15 +283,10 @@ impl Compose {
             .collect())
     }
 
-    /// `docker compose config --format json` with every profile enabled: the
-    /// file as compose resolves it, with interpolation applied, paths made
-    /// absolute and mounts in long syntax.
     pub async fn config_json(&self) -> Result<String, ComposeError> {
         Ok(self.docker(&CONFIG_JSON_ARGS).await?)
     }
 
-    /// The project name from the resolved config: the value the engine stamps
-    /// on `com.docker.compose.project`, which need not match the stack name.
     pub async fn project_name(&self) -> Result<String, ComposeError> {
         let raw = self.config_json().await?;
         parse_project_name(&raw).ok_or_else(|| {
@@ -372,20 +322,14 @@ impl Compose {
     pub async fn restart(&self, services: &[&str]) -> Result<String, ComposeError> {
         self.lifecycle("restart", services).await
     }
-    /// `docker compose up -d` for the given services (or all). Never
-    /// `--remove-orphans`: orphans are removed by id after confirmation.
     pub async fn up(&self, services: &[&str]) -> Result<String, ComposeError> {
         Ok(self.docker(&up_args(services)).await?)
     }
-    /// `up --no-start`: (re)create the services' containers without starting
-    /// them.
     pub async fn create(&self, services: &[&str]) -> Result<String, ComposeError> {
         let mut args = vec!["up", "--no-start"];
         args.extend_from_slice(services);
         Ok(self.docker(&args).await?)
     }
-    /// `docker compose down`. When `services` is non-empty, falls back to
-    /// `compose stop <svc>` since compose-down is project-scoped.
     pub async fn down(&self, services: &[&str]) -> Result<String, ComposeError> {
         if services.is_empty() {
             Ok(self.docker(&["down"]).await?)
@@ -408,9 +352,6 @@ impl Compose {
         Ok(self.docker(&args).await?)
     }
 
-    /// Generic action dispatcher matching the action strings the orca server
-    /// accepts (`start`, `stop`, `restart`, `up`, `down`, `build`, `pull`,
-    /// `logs`, `ps`). Centralizes the previous switch in the axum handler.
     pub async fn run_action(
         &self,
         action: &str,
@@ -453,7 +394,6 @@ fn up_args<'a>(services: &[&'a str]) -> Vec<&'a str> {
     args
 }
 
-/// `pull -q`: progress bars would fill the returned output.
 fn pull_args<'a>(services: &[&'a str]) -> Vec<&'a str> {
     let mut args = vec!["pull", "-q"];
     args.extend_from_slice(services);
@@ -467,7 +407,6 @@ pub(crate) fn parse_config_hash(raw: &str, service: &str) -> Option<String> {
     })
 }
 
-/// The top-level `name` of `docker compose config --format json` output.
 pub fn parse_project_name(raw: &str) -> Option<String> {
     let v: Value = serde_json::from_str(raw).ok()?;
     v["name"]
@@ -476,8 +415,6 @@ pub fn parse_project_name(raw: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Engine-side names of the networks a resolved config declares
-/// `external: true` (its `name`, else its key).
 pub fn parse_external_networks(raw: &str) -> Vec<String> {
     let Ok(v): Result<Value, _> = serde_json::from_str(raw) else {
         return Vec::new();
@@ -491,8 +428,6 @@ pub fn parse_external_networks(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Engine-side names of every volume a resolved config declares, external or
-/// named by `name:` included (its `name`, else its key).
 pub fn parse_stack_volumes(raw: &str) -> Vec<String> {
     let Ok(v): Result<Value, _> = serde_json::from_str(raw) else {
         return Vec::new();
@@ -505,8 +440,6 @@ pub fn parse_stack_volumes(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Image refs a resolved config's services use: each `image`, else for a
-/// service with only `build`, the `<project>-<service>` name compose builds.
 pub fn parse_stack_images(raw: &str) -> Vec<String> {
     let Ok(v): Result<Value, _> = serde_json::from_str(raw) else {
         return Vec::new();
@@ -525,8 +458,6 @@ pub fn parse_stack_images(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parse JSON-lines output of `docker compose ps --format json` into a map
-/// keyed by service name.
 pub fn parse_compose_ps(raw: &str) -> HashMap<String, ServiceStatus> {
     let mut out = HashMap::new();
     for line in raw.trim().lines() {
@@ -615,7 +546,6 @@ mod tests {
         let dir = tempdir().unwrap();
         std::fs::write(dir.path().join("compose.yaml"), "services: {}").unwrap();
         std::fs::write(dir.path().join("compose.override.yaml"), "").unwrap();
-        // A stale orca file on disk is not picked up by itself.
         std::fs::write(dir.path().join(ORCA_FILE), "{}").unwrap();
         let c = Compose::find(dir.path()).unwrap();
         assert_eq!(c.files().len(), 2);

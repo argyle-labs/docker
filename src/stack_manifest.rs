@@ -1,6 +1,3 @@
-//! `docker.stack_manifest` — what moving a compose stack to another docker
-//! host has to carry: every image pinned by the exact digest the source runs,
-//! since a `:latest` pull on the target would silently upgrade.
 #![allow(clippy::disallowed_types)]
 
 use std::collections::HashMap;
@@ -13,11 +10,8 @@ use plugin_toolkit::prelude::*;
 use crate::image_ref::{repository, written_repository};
 use crate::labels::COMPOSE_PROJECT_LABEL;
 
-const TOOL: &str = "docker.stack_manifest";
 const COMPOSE_SERVICE_LABEL: &str = "com.docker.compose.service";
 
-/// `reference` pinned to the digest among `repo_digests` for its repository,
-/// or why it cannot be.
 pub fn pin(reference: &str, repo_digests: &[String]) -> std::result::Result<String, String> {
     if reference.contains("@sha256:") {
         return Ok(reference.to_owned());
@@ -39,35 +33,32 @@ pub fn pin(reference: &str, repo_digests: &[String]) -> std::result::Result<Stri
     }
 }
 
-#[orca_struct(rename_all = "camelCase", eq)]
+#[orca::object(rename_all = "camelCase", eq)]
 pub struct PinnedImage {
     pub service: String,
     pub container: String,
-    #[orca(description = "The reference the container was created from (`Config.Image`).")]
+
     pub image: String,
-    #[orca(description = "`repo@sha256:…` to pull on the target, when it can be pinned.")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+
+    #[orca(default)]
     pub pinned: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(default)]
     pub problem: Option<String>,
 }
 
-#[orca_struct(rename_all = "camelCase", eq, default)]
+#[orca::object(rename_all = "camelCase", eq, default)]
 pub struct StackManifest {
     pub stack: String,
     pub images: Vec<PinnedImage>,
-    #[orca(description = "`true` when every image is pinned.")]
+
     pub complete: bool,
 }
 
-/// What pinning needs from one `docker inspect` of a container.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StackContainer {
     pub name: String,
     pub service: String,
-    /// `Config.Image`: the reference as written, not the resolved id.
     pub reference: String,
-    /// `Image`: the id it runs.
     pub image_id: String,
 }
 
@@ -92,8 +83,6 @@ impl StackContainer {
     }
 }
 
-/// One entry per container, replicas included, sorted by service then name.
-/// An image whose digests could not be read is that entry's problem.
 pub fn images(
     containers: &[StackContainer],
     digests: &HashMap<String, std::result::Result<Vec<String>, String>>,
@@ -153,7 +142,6 @@ pub async fn collect(docker: &Docker, stack: &str) -> Result<StackManifest> {
         let opts = InspectContainerOptionsBuilder::new().build();
         match docker.inspect_container(id, Some(opts)).await {
             Ok(c) => containers.push(StackContainer::from_inspect(&c)),
-            // Removed since listing.
             Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404, ..
             }) => {}
@@ -180,29 +168,10 @@ pub async fn collect(docker: &Docker, stack: &str) -> Result<StackManifest> {
     })
 }
 
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackManifestArgs {
-    #[orca(description = "Compose project name.")]
     #[arg(long)]
     pub stack: String,
-}
-
-#[orca_tool(
-    id = "01a263f2-a82d-7130-8a02-d5d146e80135",
-    description = "**What moving a stack to another host must carry**: each service's image pinned by the digest this host runs (`repo@sha256:…`), so the target never pulls a newer `:latest`. Images with no registry digest (built locally) are reported, not guessed. Read-only.",
-    domain = "docker",
-    verb = "stack_manifest",
-    role = "admin"
-)]
-async fn docker_stack_manifest(
-    args: DockerStackManifestArgs,
-    ctx: &ToolCtx,
-) -> Result<StackManifest> {
-    crate::execute::require_admin(TOOL, ctx)?;
-    let docker = &crate::registration::adapter()
-        .client()
-        .map_err(|e| anyhow!("{e}"))?;
-    collect(docker, &args.stack).await
 }
 
 #[cfg(test)]
@@ -298,17 +267,5 @@ mod tests {
             pin("docker.io/library/redis:7", &d).unwrap(),
             "docker.io/library/redis@sha256:a"
         );
-    }
-
-    #[test]
-    fn refuses_a_non_admin_caller() {
-        for ctx in crate::test_support::non_admins() {
-            let err = plugin_toolkit::reactor::block_on(docker_stack_manifest(
-                DockerStackManifestArgs { stack: "s".into() },
-                &ctx,
-            ))
-            .unwrap_err();
-            crate::test_support::assert_admin_refusal(&err.to_string());
-        }
     }
 }

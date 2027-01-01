@@ -1,11 +1,3 @@
-//! `docker.stack_move_export` / `docker.stack_move_import` /
-//! `docker.stack_move_finish` — the per-host halves of moving a stack between
-//! docker hosts. The source pins every image by digest, stops the stack and
-//! exports its named volumes beside a checksummed `move.json`; orca carries
-//! the bundle dir to the target, which verifies every sum, restores the
-//! volumes, recreates the containers on the pinned images and waits for them
-//! to come up healthy, removing them again when they do not. The source is
-//! then stopped, removed, or restarted as the rollback.
 #![allow(clippy::disallowed_types)]
 
 use std::collections::{BTreeMap, HashMap};
@@ -45,7 +37,6 @@ const FINISH_TOOL: &str = "docker.stack_move_finish";
 const BUNDLE_FILE: &str = "move.json";
 const MAX_BUNDLE_BYTES: u64 = 16 << 20;
 const BUILTIN_NETWORKS: &[&str] = &["bridge", "host", "none", "default"];
-/// HostConfig fields carried to the target as they are.
 const KEPT_HOST_FIELDS: &[&str] = &[
     "RestartPolicy",
     "PortBindings",
@@ -66,7 +57,6 @@ const KEPT_HOST_FIELDS: &[&str] = &[
     "DnsOptions",
 ];
 const MAX_SHM_BYTES: i64 = 2 << 30;
-/// Ulimits a moved container may set, with the highest hard limit each takes.
 const ULIMIT_CAPS: &[(&str, i64)] = &[("nofile", 1 << 20), ("nproc", 1 << 16), ("core", 0)];
 const LOG_DRIVERS: &[&str] = &["json-file", "local", "journald"];
 const LOG_OPTS: &[&str] = &[
@@ -81,10 +71,7 @@ const LOG_OPTS: &[&str] = &[
     "env-regex",
     "tag",
 ];
-/// Container label prefixes carried to the target; others, orca's own
-/// included, are dropped and orca's labels written for this host.
 const KEPT_LABEL_PREFIXES: &[&str] = &["org.opencontainers.", "org.label-schema."];
-/// Compose labels carried to the target; the source's paths are dropped.
 const KEPT_COMPOSE_LABELS: &[&str] = &[
     "com.docker.compose.project",
     "com.docker.compose.service",
@@ -93,7 +80,6 @@ const KEPT_COMPOSE_LABELS: &[&str] = &[
     "com.docker.compose.version",
     "com.docker.compose.config-hash",
 ];
-/// Create-body fields carried to the target as they are.
 const KEPT_CONFIG_FIELDS: &[&str] = &[
     "Image",
     "User",
@@ -137,9 +123,7 @@ pub struct ContainerSpec {
     pub service: String,
     pub image: String,
     pub pinned: String,
-    /// The create body, without the env entries in [`Self::secret_env`].
     pub create: Value,
-    /// Env entries with secret-shaped names, held in the secrets domain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secret_env: Vec<SecretEnv>,
 }
@@ -170,7 +154,6 @@ pub struct MoveBundle {
     pub stack: String,
     pub containers: Vec<ContainerSpec>,
     pub networks: Vec<NetworkSpec>,
-    /// File name of the volume manifest beside this bundle.
     pub volumes_manifest: String,
     pub volumes_manifest_sha256: String,
 }
@@ -212,8 +195,6 @@ fn valid_volume_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-/// The source of a `src:dst[:opts]` bind when it names a volume, not a host
-/// path.
 pub fn bind_volume(bind: &str) -> Option<&str> {
     let mut parts = bind.split(':');
     let src = parts.next()?;
@@ -256,9 +237,6 @@ fn mount_refusal(m: &Value) -> Option<String> {
     }
 }
 
-/// The HostConfig the target recreates `name` with: only the allowlisted
-/// fields, every capability dropped and no new privileges. Any other field
-/// set away from its default is refused.
 pub fn rebuild_host_config(name: &str, h: &HostConfig) -> Result<HostConfig> {
     let Value::Object(src) = serde_json::to_value(h)? else {
         bail!("{name}: HostConfig is not an object");
@@ -378,8 +356,6 @@ pub fn rebuild_host_config(name: &str, h: &HostConfig) -> Result<HostConfig> {
     Ok(serde_json::from_value(Value::Object(kept))?)
 }
 
-/// The spec of `c` on `pinned`, and the env entries with secret-shaped names
-/// taken out of it.
 pub fn spec_of(
     c: &ContainerInspectResponse,
     pinned: &str,
@@ -437,7 +413,6 @@ pub fn spec_of(
     ))
 }
 
-/// A URL whose authority carries `user:password@`.
 fn url_has_password(value: &str) -> bool {
     let Some((_, rest)) = value.split_once("://") else {
         return false;
@@ -448,8 +423,6 @@ fn url_has_password(value: &str) -> bool {
         .is_some_and(|(userinfo, _)| userinfo.contains(':'))
 }
 
-/// Env held as a secret ref: a secret-shaped key, a URL with a password, or
-/// a connection-string key whose value names a password.
 fn secret_shaped(key: &str, value: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     plugin_toolkit::scrub::is_sensitive_key(key)
@@ -464,10 +437,8 @@ fn secret_name(stack: &str, container: &str, key: &str) -> Result<SecretRef> {
     secrets::scoped_name("docker", &format!("move.{stack}.{container}"), key)
 }
 
-/// What a container in the bundle may refer to.
 struct Scope<'a> {
     networks: &'a [String],
-    /// Named volumes of the bundle's manifest; `None` before it is written.
     volumes: Option<&'a [String]>,
 }
 
@@ -479,7 +450,6 @@ fn network_in_scope(net: &str, scope: &Scope) -> bool {
     matches!(net, "" | "default" | "bridge" | "none") || scope.networks.iter().any(|n| n == net)
 }
 
-/// Named volumes `h` mounts.
 fn volume_sources(h: &HostConfig) -> Vec<String> {
     let binds = h
         .binds
@@ -493,8 +463,6 @@ fn volume_sources(h: &HostConfig) -> Vec<String> {
     binds.chain(mounts).collect()
 }
 
-/// The create body the target runs `spec` with, after every check that does
-/// not need the secrets.
 fn checked_body(stack: &str, spec: &ContainerSpec, scope: &Scope) -> Result<ContainerCreateBody> {
     let refused: Vec<&str> = spec
         .create
@@ -753,7 +721,6 @@ async fn remove(docker: &Docker, name: &str) -> Result<()> {
     }
 }
 
-/// Restarts what was stopped; the errors of the restart are the result.
 async fn restart_all(docker: &Docker, names: &[String]) -> Vec<String> {
     let mut failed = Vec::new();
     for n in names {
@@ -775,52 +742,47 @@ fn rollback_context(
     }
 }
 
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackMoveExportArgs {
-    #[orca(description = "Compose project name.")]
     #[arg(long)]
     pub stack: String,
-    #[orca(description = "Absolute dir inside the daemon's backup roots for the bundle dir.")]
+
     #[arg(long)]
     pub destination: String,
-    #[orca(
-        description = "Leave the stack running through the export; its volume archives may then be inconsistent. Stop it with `docker.stack_move_finish` once the target is healthy."
-    )]
+
     #[arg(long)]
-    #[serde(default, rename = "keepRunning", alias = "keep_running")]
+    #[orca(default, rename = "keepRunning", alias = "keep_running")]
     pub keep_running: bool,
-    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
+
     #[arg(long)]
-    #[serde(default, rename = "dryRun", alias = "dry_run")]
+    #[orca(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
 }
 
-#[orca_struct(rename_all = "camelCase", eq)]
+#[orca::object(rename_all = "camelCase", eq)]
 pub struct PlannedContainer {
     pub name: String,
     pub service: String,
     pub pinned: String,
     pub running: bool,
-    #[orca(description = "Env names stored in the secrets domain instead of `move.json`.")]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+
+    #[orca(default)]
     pub secret_env: Vec<String>,
 }
 
-#[orca_struct(rename_all = "camelCase", eq, default)]
+#[orca::object(rename_all = "camelCase", eq, default)]
 pub struct StackMoveExportOutput {
     pub executed: bool,
     pub stack: String,
     pub containers: Vec<PlannedContainer>,
     pub networks: Vec<String>,
-    #[orca(description = "Containers stopped for the export (execute), or that would be.")]
+
     pub stopped: Vec<String>,
     pub volumes: StackVolumesExportOutput,
-    #[orca(
-        description = "Path of `move.json`; carry its whole dir to the target and pass it with [`Self::bundle_sha256`] to `docker.stack_move_import`."
-    )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+
+    #[orca(default)]
     pub bundle: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(default)]
     pub bundle_sha256: Option<String>,
 }
 
@@ -840,8 +802,6 @@ fn write_bundle(dir: &Path, bundle: &MoveBundle) -> Result<(PathBuf, String)> {
     Ok((path, plugin_toolkit::hash::sha256_hex(&json)))
 }
 
-/// Stores each secret-shaped env value in the secrets domain and leaves only
-/// its reference in the spec.
 fn store_secrets(
     stack: &str,
     specs: Vec<(ContainerSpec, Vec<(String, String)>)>,
@@ -862,7 +822,6 @@ fn store_secrets(
         .collect()
 }
 
-/// Deletes `names`; the failures are the result.
 fn drop_secrets(names: &[String]) -> Vec<String> {
     names
         .iter()
@@ -874,7 +833,6 @@ fn drop_secrets(names: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The bundle dir, once more resolved inside the backup roots.
 fn bundle_dir(manifest: &Path, roots: &[String]) -> Result<PathBuf> {
     let dir = manifest
         .parent()
@@ -984,29 +942,6 @@ pub async fn export(
     Ok(out)
 }
 
-#[orca_tool(
-    id = "01a263f2-a822-7d6e-8047-425ee902c67a",
-    description = "**Export a stack for a move** (source host): pins every image by the digest this host runs, stops the stack unless `keepRunning`, exports its named volumes with sha256 sums, and writes `move.json` (mode 0600: container specs on the pinned images, networks, the volume manifest's sum) beside them. Env values with secret-shaped names go to the secrets domain; `move.json` holds only their references. A stop or export failure restarts what was stopped. Refused when an image cannot be pinned or a container's host config would not be recreated on the target.",
-    domain = "docker",
-    verb = "stack_move_export",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_move_export(
-    args: DockerStackMoveExportArgs,
-    ctx: &ToolCtx,
-) -> Result<StackMoveExportOutput> {
-    let args = DockerStackMoveExportArgs {
-        dry_run: args.dry_run || ctx.dry_run(),
-        ..args
-    };
-    crate::execute::require_admin(EXPORT_TOOL, ctx)?;
-    let docker = &crate::registration::adapter()
-        .client()
-        .map_err(|e| anyhow!("{e}"))?;
-    export(docker, &args, &engine_state::backup_roots()).await
-}
-
 fn load_bundle(path: &str, sha256: &str, roots: &[String]) -> Result<(MoveBundle, PathBuf)> {
     let mut file = open_archive(path, roots)?;
     let dir = engine_state::fd_path(&file)?
@@ -1027,48 +962,41 @@ fn load_bundle(path: &str, sha256: &str, roots: &[String]) -> Result<(MoveBundle
     Ok((bundle, dir))
 }
 
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackMoveImportArgs {
-    #[orca(
-        description = "Absolute path of `move.json` from `docker.stack_move_export`, inside the daemon's backup roots, the rest of its bundle dir beside it."
-    )]
     #[arg(long)]
     pub bundle: String,
-    #[orca(description = "The export's `bundleSha256`.")]
+
     #[arg(long)]
-    #[serde(rename = "bundleSha256", alias = "bundle_sha256")]
+    #[orca(rename = "bundleSha256", alias = "bundle_sha256")]
     pub bundle_sha256: String,
-    #[orca(
-        description = "Seconds to wait for the stack to come up healthy (default and maximum 25)."
-    )]
+
     #[arg(long)]
-    #[serde(default, rename = "timeoutSecs", alias = "timeout_secs")]
+    #[orca(default, rename = "timeoutSecs", alias = "timeout_secs")]
     pub timeout_secs: Option<u64>,
-    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
+
     #[arg(long)]
-    #[serde(default, rename = "dryRun", alias = "dry_run")]
+    #[orca(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
 }
 
-#[orca_struct(rename_all = "camelCase", eq, default)]
+#[orca::object(rename_all = "camelCase", eq, default)]
 pub struct StackMoveImportOutput {
     pub executed: bool,
     pub stack: String,
     pub volumes: StackVolumesImportOutput,
-    #[orca(description = "`image=pinned` pairs pulled (execute), or that would be.")]
+
     pub pulled: Vec<String>,
     pub networks_created: Vec<String>,
-    #[orca(description = "Containers created on the pinned images (execute), or that would be.")]
+
     pub containers: Vec<String>,
-    #[orca(description = "`container: user` each container runs as; `image default` when unset.")]
+
     pub users: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(default)]
     pub health: Option<StackHealth>,
-    #[orca(
-        description = "The stack did not come up healthy and its containers and created networks were removed; restart the source with `docker.stack_move_finish`."
-    )]
+
     pub rolled_back: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default)]
     pub rollback_failures: Vec<String>,
 }
 
@@ -1105,7 +1033,6 @@ async fn create_networks(
     Ok(())
 }
 
-/// Removes what the import created; the failures are the result.
 async fn undo(docker: &Docker, containers: &[String], networks: &[String]) -> Vec<String> {
     let mut failed = Vec::new();
     for n in containers {
@@ -1145,8 +1072,6 @@ fn valid_env_key(key: &str) -> bool {
     !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// Each secret ref names the secret export stored for this container's key,
-/// never another one.
 fn check_secret_refs(stack: &str, spec: &ContainerSpec) -> Result<()> {
     for s in &spec.secret_env {
         if !valid_env_key(&s.key) || s.secret != secret_name(stack, &spec.name, &s.key)? {
@@ -1339,29 +1264,6 @@ fn health_timeout(requested: Option<u64>) -> Duration {
     Duration::from_secs(requested.map_or(25, |s| s.clamp(1, 25)))
 }
 
-#[orca_tool(
-    id = "01a263f2-a822-7ed6-98ea-e9a26dddb6aa",
-    description = "**Bring a moved stack up on this host** (target): checks `move.json`'s sha256, restores the named volumes (every archive sum-checked before any volume is created; volumes on another driver or with driver options are refused), pulls each image by its pinned digest, creates the stack's bridge networks and recreates its containers on the pinned images with an allowlisted host config, every capability dropped and no new privileges, then waits until they are healthy. A stack that fails or is not healthy in time has its containers and created networks removed (`rolledBack`); restore the source with `docker.stack_move_finish` `restart`. Refused when one of its containers already exists here.",
-    domain = "docker",
-    verb = "stack_move_import",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_move_import(
-    args: DockerStackMoveImportArgs,
-    ctx: &ToolCtx,
-) -> Result<StackMoveImportOutput> {
-    let args = DockerStackMoveImportArgs {
-        dry_run: args.dry_run || ctx.dry_run(),
-        ..args
-    };
-    crate::execute::require_admin(IMPORT_TOOL, ctx)?;
-    let docker = &crate::registration::adapter()
-        .client()
-        .map_err(|e| anyhow!("{e}"))?;
-    import(docker, &args, &engine_state::backup_roots()).await
-}
-
 #[derive(
     Debug,
     Clone,
@@ -1376,55 +1278,45 @@ async fn docker_stack_move_import(
 #[schemars(crate = "plugin_toolkit::schemars")]
 #[serde(rename_all = "lowercase")]
 pub enum FinishAction {
-    /// Stop the source stack, keeping its containers. Needs the move's
-    /// `bundle` and `bundleSha256`.
     Stop,
-    /// Stop and remove the source containers; volumes stay. Needs the move's
-    /// `bundle` and `bundleSha256`.
     Remove,
-    /// Rollback: start the source stack again.
     Restart,
 }
 
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackMoveFinishArgs {
-    #[orca(description = "Compose project name.")]
     #[arg(long)]
     pub stack: String,
-    #[orca(description = "`stop`, `remove`, or `restart` (the rollback).")]
+
     #[arg(long, value_enum)]
-    #[serde(default)]
+    #[orca(default)]
     pub action: Option<FinishAction>,
-    #[orca(description = "`stop` and `remove`: the `move.json` this host exported for the move.")]
+
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub bundle: Option<String>,
-    #[orca(description = "`stop` and `remove`: the export's `bundleSha256`.")]
+
     #[arg(long)]
-    #[serde(default, rename = "bundleSha256", alias = "bundle_sha256")]
+    #[orca(default, rename = "bundleSha256", alias = "bundle_sha256")]
     pub bundle_sha256: Option<String>,
-    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
+
     #[arg(long)]
-    #[serde(default, rename = "dryRun", alias = "dry_run")]
+    #[orca(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
 }
 
-#[orca_struct(rename_all = "camelCase", eq, default)]
+#[orca::object(rename_all = "camelCase", eq, default)]
 pub struct StackMoveFinishOutput {
     pub executed: bool,
     pub stack: String,
-    #[orca(description = "Containers acted on (execute), or that would be.")]
+
     pub containers: Vec<String>,
-    #[orca(
-        description = "Secrets the move's export stored, deleted by `stop` and `remove` once every container was acted on (execute), or that would be."
-    )]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+
+    #[orca(default)]
     pub secrets: Vec<String>,
     pub failures: Vec<String>,
 }
 
-/// `stop` and `remove` act only on the containers the verified bundle moved;
-/// the result is the secrets its export stored.
 fn bound_to_move(
     args: &DockerStackMoveFinishArgs,
     names: &[String],
@@ -1517,7 +1409,53 @@ pub async fn finish(
     Ok(out)
 }
 
-#[orca_tool(
+#[orca::tool(
+    id = "01a263f2-a822-7d6e-8047-425ee902c67a",
+    description = "**Export a stack for a move** (source host): pins every image by the digest this host runs, stops the stack unless `keepRunning`, exports its named volumes with sha256 sums, and writes `move.json` (mode 0600: container specs on the pinned images, networks, the volume manifest's sum) beside them. Env values with secret-shaped names go to the secrets domain; `move.json` holds only their references. A stop or export failure restarts what was stopped. Refused when an image cannot be pinned or a container's host config would not be recreated on the target.",
+    domain = "docker",
+    verb = "stack_move_export",
+    role = "admin",
+    dry_run_aware = true
+)]
+async fn docker_stack_move_export(
+    args: DockerStackMoveExportArgs,
+    ctx: &ToolCtx,
+) -> Result<StackMoveExportOutput> {
+    let args = DockerStackMoveExportArgs {
+        dry_run: args.dry_run || ctx.dry_run(),
+        ..args
+    };
+    crate::execute::require_admin(EXPORT_TOOL, ctx)?;
+    let docker = &crate::registration::adapter()
+        .client()
+        .map_err(|e| anyhow!("{e}"))?;
+    export(docker, &args, &engine_state::backup_roots()).await
+}
+
+#[orca::tool(
+    id = "01a263f2-a822-7ed6-98ea-e9a26dddb6aa",
+    description = "**Bring a moved stack up on this host** (target): checks `move.json`'s sha256, restores the named volumes (every archive sum-checked before any volume is created; volumes on another driver or with driver options are refused), pulls each image by its pinned digest, creates the stack's bridge networks and recreates its containers on the pinned images with an allowlisted host config, every capability dropped and no new privileges, then waits until they are healthy. A stack that fails or is not healthy in time has its containers and created networks removed (`rolledBack`); restore the source with `docker.stack_move_finish` `restart`. Refused when one of its containers already exists here.",
+    domain = "docker",
+    verb = "stack_move_import",
+    role = "admin",
+    dry_run_aware = true
+)]
+async fn docker_stack_move_import(
+    args: DockerStackMoveImportArgs,
+    ctx: &ToolCtx,
+) -> Result<StackMoveImportOutput> {
+    let args = DockerStackMoveImportArgs {
+        dry_run: args.dry_run || ctx.dry_run(),
+        ..args
+    };
+    crate::execute::require_admin(IMPORT_TOOL, ctx)?;
+    let docker = &crate::registration::adapter()
+        .client()
+        .map_err(|e| anyhow!("{e}"))?;
+    import(docker, &args, &engine_state::backup_roots()).await
+}
+
+#[orca::tool(
     id = "01a263f2-a822-774f-83e2-34a8b96216bb",
     description = "**Finish a stack move on the source host**: once the target is healthy, `stop` the stack or `remove` its containers (volumes stay), only with the move's verified `bundle` and only the containers it moved, then delete the env secrets that bundle records; when the target failed, `restart` it as the rollback, keeping the secrets for a retry.",
     domain = "docker",
@@ -1805,8 +1743,6 @@ mod tests {
         }
     }
 
-    /// A bundle dir holding an empty volume manifest; returns the bundle path
-    /// and its sum.
     fn target_bundle(dir: &Path, volume_sha: Option<&str>, c: ContainerSpec) -> (String, String) {
         std::fs::write(dir.join("manifest.json"), br#"{"stack":"s","volumes":[]}"#).unwrap();
         write_bundle_at(dir, &bundle_of(volume_sha, vec![c]))

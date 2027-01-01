@@ -1,5 +1,3 @@
-//! The host's init system and its service config files, read and edited
-//! through files only (never a subprocess).
 #![allow(clippy::disallowed_types)]
 
 use std::io::Write;
@@ -24,9 +22,6 @@ impl Init {
     }
 }
 
-/// The init running under `root`, by the runtime dirs each creates at boot.
-/// systemd is checked first: an installed `openrc-run` binary alone does not
-/// mean OpenRC is PID 1.
 pub fn detect(root: &Path) -> Init {
     if root.join("run/systemd/system").is_dir() {
         Init::Systemd
@@ -37,9 +32,6 @@ pub fn detect(root: &Path) -> Init {
     }
 }
 
-/// `(value, trailer)` of a `KEY=value` line, the value with `"…"`, `'…'` or
-/// no quotes (conf.d files are sourced by sh), the trailer being whatever
-/// follows it, such as ` # comment`.
 pub fn assignment<'a>(line: &'a str, key: &str) -> Option<(&'a str, &'a str)> {
     let line = line.trim_start();
     let rest = line
@@ -57,13 +49,6 @@ pub fn assignment<'a>(line: &'a str, key: &str) -> Option<(&'a str, &'a str)> {
     Some((&rest[..end], &rest[end..]))
 }
 
-fn value_of<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    assignment(line, key).map(|(v, _)| v)
-}
-
-/// `conf` with `key` set to `value`, edited in place: the first assignment is
-/// replaced, later ones dropped, and a missing one appended. In place keeps
-/// edits by different tools stable in either order.
 pub fn set_var(conf: &str, key: &str, value: &str) -> String {
     let mut out = Vec::new();
     let mut set = false;
@@ -88,24 +73,6 @@ pub fn set_var(conf: &str, key: &str, value: &str) -> String {
     out.join("\n") + "\n"
 }
 
-/// `conf` with `word` among the space-separated words of `key`, others kept.
-pub fn add_word(conf: &str, key: &str, word: &str) -> String {
-    let mut words: Vec<&str> = conf
-        .lines()
-        .find_map(|l| value_of(l, key))
-        .unwrap_or_default()
-        .split_whitespace()
-        .collect();
-    if words.contains(&word) && conf.lines().filter(|l| value_of(l, key).is_some()).count() == 1 {
-        return conf.to_owned();
-    }
-    if !words.contains(&word) {
-        words.push(word);
-    }
-    set_var(conf, key, &words.join(" "))
-}
-
-/// A new file at `path` with `mode`, refusing an existing file or a symlink.
 pub fn create_new(path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
@@ -116,8 +83,6 @@ pub fn create_new(path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-/// Replace `path` with `content` via a temp file in the same dir and a
-/// rename, so a crash never leaves it half-written.
 pub fn write_atomic(path: &Path, content: &str, mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let dir = path
@@ -166,45 +131,6 @@ mod tests {
         let conf = "# c\nA='0'\nB=x\nA=2\n";
         assert_eq!(set_var(conf, "A", "1"), "# c\nA=\"1\"\nB=x\n");
         assert_eq!(set_var("AB=1\n", "A", "1"), "AB=1\nA=\"1\"\n");
-    }
-
-    #[test]
-    fn trailing_comments_survive_edits() {
-        assert_eq!(assignment("A=\"x y\" # why", "A"), Some(("x y", " # why")));
-        assert_eq!(assignment("A=x # why", "A"), Some(("x", " # why")));
-        assert_eq!(assignment("A='x'", "A"), Some(("x", "")));
-        assert_eq!(assignment("AB=1", "A"), None);
-        assert_eq!(set_var("A=\"1\" # keep\n", "A", "2"), "A=\"2\" # keep\n");
-        assert_eq!(
-            add_word("rc_use=\"localmount\" # boot order\n", "rc_use", "netmount"),
-            "rc_use=\"localmount netmount\" # boot order\n"
-        );
-    }
-
-    #[test]
-    fn add_word_keeps_other_words_and_quoting_variants() {
-        assert_eq!(
-            add_word("rc_use='localmount'\n", "rc_use", "netmount"),
-            "rc_use=\"localmount netmount\"\n"
-        );
-        assert_eq!(
-            add_word("rc_use=netmount\n", "rc_use", "netmount"),
-            "rc_use=netmount\n"
-        );
-        assert_eq!(add_word("", "rc_use", "netmount"), "rc_use=\"netmount\"\n");
-    }
-
-    #[test]
-    fn edits_by_two_tools_are_stable_in_either_order() {
-        let ulimit = |c: &str| set_var(c, "DOCKER_ULIMIT", "-n 524288");
-        let net = |c: &str| add_word(&add_word(c, "rc_use", "netmount"), "rc_after", "netmount");
-        let base = "DOCKER_OPTS=\"\"\n";
-        let ab = net(&ulimit(base));
-        let ba = ulimit(&net(base));
-        for c in [&ab, &ba] {
-            assert_eq!(&ulimit(c), c);
-            assert_eq!(&net(c), c);
-        }
     }
 
     #[test]

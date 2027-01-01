@@ -1,6 +1,3 @@
-//! Test helpers shared by the admin-gated tools: callers, a bare `ToolCtx`,
-//! and an in-memory `db.op` capability sink.
-
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -23,12 +20,6 @@ pub fn test_ctx() -> ToolCtx {
     ToolCtx::new(Arc::new(Config::under(&std::env::temp_dir())))
 }
 
-pub fn admin() -> ToolCtx {
-    test_ctx().with_auth(caller("admin"))
-}
-
-/// No caller, a `user`, and a `member` that can mutate: the callers orca's
-/// central gate lets through.
 pub fn non_admins() -> Vec<ToolCtx> {
     vec![
         test_ctx(),
@@ -44,8 +35,6 @@ pub fn assert_admin_refusal(err: &str) {
     );
 }
 
-/// Whether the docker CLI with compose is here; tests that run the real
-/// `compose config` are skipped without it.
 pub fn have_compose() -> bool {
     let ok = std::process::Command::new(crate::resolve_docker_bin())
         .args(["compose", "version"])
@@ -55,14 +44,6 @@ pub fn have_compose() -> bool {
         eprintln!("skipped: no docker compose CLI");
     }
     ok
-}
-
-pub fn no_engine() -> bool {
-    let absent = crate::tools::docker_absent().unwrap_or(false);
-    if !absent {
-        eprintln!("skipped: a docker engine is discoverable");
-    }
-    absent
 }
 
 type Tables = BTreeMap<(String, String), Vec<DbRow>>;
@@ -145,48 +126,48 @@ fn apply(tables: &mut Tables, op: DbOp) -> Result<DbReply, String> {
     Ok(reply)
 }
 
-/// Under `root`, an already registered stacks root: the stack `web` at
-/// `group/web`, granted a bind of `shared/data`, and a dir with a compose
-/// file for each way another stack's dir can overlap them.
-pub fn overlapping_dirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let web = root.join("group/web");
-    let bind = format!(
-        "app|x:1|sha256:{}|sha256:{}|bind:{}",
-        "a".repeat(64),
-        "b".repeat(64),
-        root.join("shared/data").display()
-    );
-    crate::stacks::put(&crate::stacks::StackRow {
-        name: "web".into(),
-        dir: web.to_string_lossy().into_owned(),
-        file: "compose.yaml".into(),
-        enabled: true,
-        allow: vec![bind.parse().unwrap()],
-        files: Vec::new(),
-        env_files: Vec::new(),
-        project: None,
-    })
-    .unwrap();
-    let dirs = [
-        web.clone(),
-        web.join("sub"),
-        root.join("group"),
-        root.join("shared/data/app"),
-        root.join("shared"),
-    ];
-    for d in &dirs {
-        std::fs::create_dir_all(d).unwrap();
-        std::fs::write(d.join("compose.yaml"), "services: {}\n").unwrap();
+fn store_apply(tables: &mut Tables, op_json: &str) -> Result<String, String> {
+    use plugin_toolkit::abi::{StoreOp, StoreReply};
+    let op: StoreOp = plugin_toolkit::serde_json::from_str(op_json).map_err(|e| e.to_string())?;
+    let rows = tables
+        .entry(("docker".to_string(), "store".to_string()))
+        .or_default();
+    let find = |rows: &[DbRow], key: &str| {
+        rows.iter()
+            .position(|r| text(r, "key").as_deref() == Some(key))
+    };
+    let mut reply = StoreReply::default();
+    match op {
+        StoreOp::Get { key } => {
+            reply.value = find(rows, &key).and_then(|i| text(&rows[i], "value"));
+            reply.found = reply.value.is_some();
+        }
+        StoreOp::Set { key, value } => {
+            if let Some(i) = find(rows, &key) {
+                rows.remove(i);
+            }
+            let mut row = DbRow::new();
+            row.insert("key".to_string(), DbValue::Text(key));
+            row.insert("value".to_string(), DbValue::Text(value));
+            rows.push(row);
+            reply.found = true;
+        }
+        StoreOp::Delete { key } => {
+            reply.found = find(rows, &key).map(|i| rows.remove(i)).is_some();
+        }
+        StoreOp::Keys => reply.keys = rows.iter().filter_map(|r| text(r, "key")).collect(),
+        StoreOp::DeclareSettings { .. } | StoreOp::Settings => {}
     }
-    dirs.to_vec()
+    plugin_toolkit::serde_json::to_string(&reply).map_err(|e| e.to_string())
 }
 
-/// Run `body` against a fresh in-memory database, returning its result and
-/// the tables it left behind.
 pub fn with_db<R>(body: impl FnOnce() -> R) -> (R, Tables) {
     let tables: Rc<RefCell<Tables>> = Rc::default();
     let sink_tables = Rc::clone(&tables);
     let sink: plugin_toolkit::capsink::CapSink = Box::new(move |cap, op_json| {
+        if cap == "store.op" {
+            return store_apply(&mut sink_tables.borrow_mut(), op_json);
+        }
         if cap != "db.op" {
             return Err(format!("unexpected capability {cap}"));
         }
@@ -199,8 +180,6 @@ pub fn with_db<R>(body: impl FnOnce() -> R) -> (R, Tables) {
     (out, left)
 }
 
-/// Run `body` with an in-memory `secret.op` store seeded with `seed`,
-/// returning its result and the secrets it left behind.
 pub fn with_secrets<R>(
     seed: BTreeMap<String, String>,
     body: impl FnOnce() -> R,

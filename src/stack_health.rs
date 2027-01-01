@@ -1,6 +1,3 @@
-//! `docker.stack_wait_healthy` — the last step of a stack move: after `up`
-//! on the target, wait until every container of the stack is running and
-//! passing its healthcheck, and report how long that took.
 #![allow(clippy::disallowed_types)]
 
 use std::time::{Duration, Instant};
@@ -14,10 +11,7 @@ use plugin_toolkit::prelude::*;
 
 use crate::stack_manifest::{StackContainer, containers_of};
 
-const TOOL: &str = "docker.stack_wait_healthy";
 const POLL: Duration = Duration::from_secs(2);
-/// orca drops a plugin call after 35 s, so one call waits at most this long;
-/// a longer wait is the caller re-polling while `ready` is false.
 const MAX_TIMEOUT_SECS: u64 = 25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -25,33 +19,28 @@ const MAX_TIMEOUT_SECS: u64 = 25;
 #[schemars(crate = "plugin_toolkit::schemars")]
 #[serde(rename_all = "camelCase")]
 pub enum Readiness {
-    /// Running, and healthy or declaring no healthcheck.
     Ready,
-    /// Running or restarting, healthcheck not yet passed.
     Starting,
     Unhealthy,
-    /// Exited 0 and the engine will not restart it (a one-shot): finished,
-    /// not failed.
     Done,
-    /// Created, exited, dead or paused.
     Stopped,
 }
 
-#[orca_struct(rename_all = "camelCase", eq)]
+#[orca::object(rename_all = "camelCase", eq)]
 pub struct ContainerReadiness {
     pub service: String,
     pub container: String,
     pub readiness: Readiness,
-    #[orca(description = "Engine state, and health status when a healthcheck is declared.")]
+
     pub detail: String,
 }
 
-#[orca_struct(rename_all = "camelCase", eq, default)]
+#[orca::object(rename_all = "camelCase", eq, default)]
 pub struct StackHealth {
     pub stack: String,
-    #[orca(description = "Every container is `ready` or `done` (and there is at least one).")]
+
     pub ready: bool,
-    #[orca(description = "Milliseconds from the call until `ready`, or until the timeout.")]
+
     pub waited_ms: u64,
     pub containers: Vec<ContainerReadiness>,
 }
@@ -93,8 +82,6 @@ pub fn judge(c: &ContainerInspectResponse) -> ContainerReadiness {
     }
 }
 
-/// Whether the engine restarts this container after it exits 0, i.e. it is a
-/// service rather than a one-shot; `on-failure` does not.
 fn restarts_after_clean_exit(c: &ContainerInspectResponse) -> bool {
     c.host_config
         .as_ref()
@@ -118,7 +105,6 @@ async fn snapshot(docker: &Docker, stack: &str) -> Result<Vec<ContainerReadiness
         let opts = InspectContainerOptionsBuilder::new().build();
         match docker.inspect_container(id, Some(opts)).await {
             Ok(c) => out.push(judge(&c)),
-            // Replaced since listing; the next poll sees its successor.
             Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404, ..
             }) => {}
@@ -134,7 +120,6 @@ pub async fn wait(docker: &Docker, stack: &str, timeout: Duration) -> Result<Sta
     let mut containers = Vec::new();
     loop {
         let left = timeout.saturating_sub(start.elapsed());
-        // A slow engine must not run the call past the budget either.
         let timed_out = match plugin_toolkit::time::timeout(left, snapshot(docker, stack)).await {
             Some(polled) => {
                 containers = polled?;
@@ -160,35 +145,14 @@ pub async fn wait(docker: &Docker, stack: &str, timeout: Duration) -> Result<Sta
     }
 }
 
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackWaitHealthyArgs {
-    #[orca(description = "Compose project name.")]
     #[arg(long)]
     pub stack: String,
-    #[orca(
-        description = "Give up after this many seconds (default and maximum 25, under orca's plugin call timeout; 0 counts as 1). To wait longer, call again while `ready` is false."
-    )]
-    #[arg(long)]
-    #[serde(default, rename = "timeoutSecs", alias = "timeout_secs")]
-    pub timeout_secs: Option<u64>,
-}
 
-#[orca_tool(
-    id = "01a263f2-a832-7433-9534-9bc7161806b1",
-    description = "**Wait for a stack to come up healthy**: polls every container of the compose project until all are running and passing their healthcheck (or declare none), or the timeout (at most 25 s) passes. One-shot containers that exited 0 count as done. Reports each container's readiness and the time waited; re-poll while `ready` is false to wait longer. Read-only.",
-    domain = "docker",
-    verb = "stack_wait_healthy",
-    role = "admin"
-)]
-async fn docker_stack_wait_healthy(
-    args: DockerStackWaitHealthyArgs,
-    ctx: &ToolCtx,
-) -> Result<StackHealth> {
-    crate::execute::require_admin(TOOL, ctx)?;
-    let docker = &crate::registration::adapter()
-        .client()
-        .map_err(|e| anyhow!("{e}"))?;
-    wait(docker, &args.stack, timeout(args.timeout_secs)).await
+    #[arg(long)]
+    #[orca(default, rename = "timeoutSecs", alias = "timeout_secs")]
+    pub timeout_secs: Option<u64>,
 }
 
 pub(crate) fn timeout(requested: Option<u64>) -> Duration {
@@ -323,20 +287,5 @@ mod tests {
                 .unwrap();
         assert!(!out.ready);
         assert!(out.containers.is_empty());
-    }
-
-    #[test]
-    fn refuses_a_non_admin_caller() {
-        for ctx in crate::test_support::non_admins() {
-            let err = plugin_toolkit::reactor::block_on(docker_stack_wait_healthy(
-                DockerStackWaitHealthyArgs {
-                    stack: "app".into(),
-                    timeout_secs: None,
-                },
-                &ctx,
-            ))
-            .unwrap_err();
-            crate::test_support::assert_admin_refusal(&err.to_string());
-        }
     }
 }

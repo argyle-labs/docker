@@ -1,9 +1,3 @@
-//! `docker.stack_volumes_export` / `docker.stack_volumes_import` — the named
-//! volumes of a stack move. Each half acts on its own host's engine: the
-//! source writes each data volume to a gzip tar beside a manifest of sha256
-//! sums; the target checks every sum before it creates a volume with the
-//! source's labels and restores into it. Data moves through the Engine API's
-//! container archive endpoints on a helper container that is never started.
 #![allow(clippy::disallowed_types)]
 
 use std::collections::{BTreeMap, HashMap};
@@ -34,25 +28,17 @@ use crate::labels::{COMPOSE_PROJECT_LABEL, COMPOSE_VOLUME_LABEL};
 use crate::lifecycle::{in_backup_root, open_archive};
 use crate::volume_coverage::{HELPER_IMAGE, STAGING_DIR, VolumeArtifact, engine_volumes};
 
-const EXPORT_TOOL: &str = "docker.stack_volumes_export";
-const IMPORT_TOOL: &str = "docker.stack_volumes_import";
 const MANIFEST_FILE: &str = "manifest.json";
-/// Set by the engine on a volume it created for an anonymous mount.
 const ANONYMOUS_LABEL: &str = "com.docker.volume.anonymous";
 const MOUNT: &str = "/v";
-/// The top dir of a volume archive: the engine names it after [`MOUNT`].
 const ARCHIVE_ROOT: &str = "v";
-/// Images whose volumes hold only a cache the service rebuilds on start.
 const CACHE_IMAGES: &[&str] = &["redis", "valkey", "memcached", "keydb", "dragonfly"];
 
-/// Volume data can far exceed the engine state [`engine_state::LIMITS`] is
-/// sized for.
 const VOLUME_LIMITS: Limits = Limits {
     bytes: 1 << 40,
     entries: 10_000_000,
 };
 const MAX_MANIFEST_BYTES: u64 = 16 << 20;
-/// Enough of a volume's tar to see whether anything follows its root entry.
 const PEEK_BYTES: usize = 64 << 10;
 const UPLOAD_CHUNK: usize = 1 << 20;
 
@@ -61,57 +47,48 @@ const UPLOAD_CHUNK: usize = 1 << 20;
 #[schemars(crate = "plugin_toolkit::schemars")]
 #[serde(rename_all = "camelCase")]
 pub enum VolumeKind {
-    /// Created on the target and its data copied.
     Data,
-    /// Data lives outside the engine (another driver, or `local` with
-    /// device options): created on the target with the same options, not
-    /// copied.
     External,
-    /// Skipped: only cache images mount it.
     Cache,
-    /// Skipped: compose creates a fresh one.
     Anonymous,
-    /// Skipped: another compose project owns it (`external: true` here).
     Foreign,
 }
 
-#[orca_struct(rename_all = "camelCase", eq)]
+#[orca::object(rename_all = "camelCase", eq)]
 pub struct VolumeEntry {
     pub name: String,
-    #[orca(description = "The compose key (`com.docker.compose.volume`).")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+
+    #[orca(default)]
     pub key: Option<String>,
     pub driver: String,
     pub labels: BTreeMap<String, String>,
     pub options: BTreeMap<String, String>,
     pub kind: VolumeKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(default)]
     pub reason: Option<String>,
-    #[orca(
-        description = "Running containers that mount it at export; its archive may then not be a consistent snapshot."
-    )]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+
+    #[orca(default)]
     pub running: Vec<String>,
-    #[orca(description = "Archive file name, beside the manifest.")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+
+    #[orca(default)]
     pub archive: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(default)]
     pub sha256: Option<String>,
-    #[orca(description = "Archive size in bytes.")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+
+    #[orca(default)]
     pub size: Option<u64>,
-    #[orca(description = "Why a data volume could not be exported.")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+
+    #[orca(default)]
     pub problem: Option<String>,
 }
 
-#[orca_struct(rename_all = "camelCase", eq)]
+#[orca::object(rename_all = "camelCase", eq)]
 pub struct VolumeManifest {
     pub stack: String,
     pub volumes: Vec<VolumeEntry>,
 }
 
-#[orca_struct(rename_all = "camelCase", eq)]
+#[orca::object(rename_all = "camelCase", eq)]
 pub struct Skipped {
     pub name: String,
     pub kind: VolumeKind,
@@ -142,9 +119,6 @@ fn is_cache_image(image: &str) -> bool {
     CACHE_IMAGES.contains(&repo.rsplit('/').next().unwrap_or(repo))
 }
 
-/// What a move of `stack` does with `vol`, mounted by containers of
-/// `images`; a name in `include` is copied even when only cache images mount
-/// it.
 pub fn classify(
     vol: &Volume,
     stack: &str,
@@ -197,8 +171,6 @@ struct Users {
     running: Vec<String>,
 }
 
-/// Every volume the stack's containers mount or that carries its project
-/// label, sorted by name.
 pub async fn collect(docker: &Docker, stack: &str, include: &[String]) -> Result<Vec<VolumeEntry>> {
     let mut users: BTreeMap<String, Users> = BTreeMap::new();
     for id in crate::stack_manifest::containers_of(docker, stack)
@@ -226,7 +198,6 @@ pub async fn collect(docker: &Docker, stack: &str, include: &[String]) -> Result
             .unwrap_or(id)
             .trim_start_matches('/')
             .to_string();
-        // Only volume mounts carry a name.
         for name in c
             .mounts
             .unwrap_or_default()
@@ -295,8 +266,6 @@ async fn ensure_helper_image(docker: &Docker) -> Result<()> {
         .map_err(|e| anyhow!("pull {HELPER_IMAGE}: {e}"))
 }
 
-/// A created, never started, network-less container with `volume` at
-/// [`MOUNT`]; the archive endpoints mount its volumes themselves.
 async fn helper(docker: &Docker, volume: &str, read_only: bool) -> Result<String> {
     ensure_helper_image(docker).await?;
     let mode = if read_only { ":ro" } else { "" };
@@ -317,7 +286,6 @@ async fn helper(docker: &Docker, volume: &str, read_only: bool) -> Result<String
 }
 
 async fn remove_helper(docker: &Docker, id: &str) -> Result<()> {
-    // `v: false`: the volume under the helper is the one being moved.
     let opts = RemoveContainerOptionsBuilder::new()
         .force(true)
         .v(false)
@@ -347,9 +315,6 @@ async fn download(docker: &Docker, id: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Write `volume` to `path` and return its sha256 and size. The archive is
-/// checked as import will check it, so a volume import would refuse fails
-/// here instead.
 pub(crate) async fn export_one(
     docker: &Docker,
     volume: &str,
@@ -369,8 +334,6 @@ pub(crate) async fn export_one(
     checked
 }
 
-/// Whether the volume mounted in helper `id` holds nothing, from the first
-/// entries of its archive. Anything unreadable is an error, never "empty".
 async fn is_empty(docker: &Docker, id: &str) -> Result<bool> {
     let opts = DownloadFromContainerOptionsBuilder::new()
         .path(MOUNT)
@@ -415,53 +378,42 @@ fn valid_stack(stack: &str) -> Result<()> {
     Ok(())
 }
 
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackVolumesExportArgs {
-    #[orca(description = "Compose project name.")]
     #[arg(long)]
     pub stack: String,
-    #[orca(
-        description = "Absolute dir inside the daemon's backup roots; the export goes in a fresh `<stack>-volumes-<stamp>-<ms>` dir under it."
-    )]
+
     #[arg(long)]
     pub destination: String,
-    #[orca(
-        description = "Volume names to copy even though only cache images mount them. Comma-separated on the CLI."
-    )]
+
     #[arg(long, value_delimiter = ',')]
-    #[serde(default)]
+    #[orca(default)]
     pub include: Vec<String>,
-    #[orca(
-        description = "Export data volumes that running containers mount. Their archives may not be consistent; each records the containers in `running`."
-    )]
+
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub allow_running: bool,
-    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
+
     #[arg(long)]
-    #[serde(default, rename = "dryRun", alias = "dry_run")]
+    #[orca(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
 }
 
-#[orca_struct(rename_all = "camelCase", eq, default)]
+#[orca::object(rename_all = "camelCase", eq, default)]
 pub struct StackVolumesExportOutput {
     pub executed: bool,
     pub stack: String,
     pub volumes: Vec<VolumeEntry>,
     pub skipped: Vec<Skipped>,
-    #[orca(description = "`true` when every data volume was exported.")]
+
     pub complete: bool,
-    #[orca(
-        description = "Dry run only, when a data volume would be copied: whether the helper image is already on this host (execute pulls it otherwise)."
-    )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+
+    #[orca(default)]
     pub helper_image_present: Option<bool>,
-    #[orca(
-        description = "Pass with [`Self::manifest_sha256`] to `docker.stack_volumes_import` on the target."
-    )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+
+    #[orca(default)]
     pub manifest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(default)]
     pub manifest_sha256: Option<String>,
 }
 
@@ -517,8 +469,6 @@ pub async fn export(
     }
     std::fs::create_dir_all(&destination)
         .with_context(|| format!("failed to create '{}'", destination.display()))?;
-    // A component swapped for a symlink while the dir was created would move
-    // the write.
     if in_backup_root(&args.destination, roots)? != destination {
         bail!(
             "destination '{}' moved while it was created",
@@ -575,29 +525,6 @@ pub async fn export(
     Ok(out)
 }
 
-#[orca_tool(
-    id = "01a263f2-a82e-7e5b-9f79-da290ffc4d27",
-    description = "**Export a stack's named volumes for a move** (source host): each data volume to a gzip tar, read through the Engine API, plus a manifest with every volume's labels, driver options, archive sha256 and size. Refused while running containers mount a data volume unless `allowRunning`. Anonymous volumes, cache-only volumes (redis, valkey, memcached, …) and volumes another project owns are skipped and listed with the reason.",
-    domain = "docker",
-    verb = "stack_volumes_export",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_volumes_export(
-    args: DockerStackVolumesExportArgs,
-    ctx: &ToolCtx,
-) -> Result<StackVolumesExportOutput> {
-    let args = DockerStackVolumesExportArgs {
-        dry_run: args.dry_run || ctx.dry_run(),
-        ..args
-    };
-    crate::execute::require_admin(EXPORT_TOOL, ctx)?;
-    let docker = &crate::registration::adapter()
-        .client()
-        .map_err(|e| anyhow!("{e}"))?;
-    export(docker, &args, &engine_state::backup_roots()).await
-}
-
 pub(crate) fn read_capped(file: &mut File, cap: u64, what: &str) -> Result<Vec<u8>> {
     if file.metadata()?.len() > cap {
         bail!("{what} is larger than {cap} bytes; refusing it");
@@ -634,9 +561,7 @@ pub(crate) fn load(
     Ok((parsed, dir))
 }
 
-/// sha256 of everything `file` holds, read through its own descriptor.
 pub(crate) fn fd_sha256(file: &mut File) -> Result<String> {
-    // On macOS `/dev/fd/N` shares this descriptor's offset.
     file.rewind()?;
     let sum =
         plugin_toolkit::hash::sha256_file(Path::new(&format!("/dev/fd/{}", file.as_raw_fd())))?;
@@ -644,8 +569,6 @@ pub(crate) fn fd_sha256(file: &mut File) -> Result<String> {
     Ok(sum)
 }
 
-/// Sum-check and entry-check `file` as the archive of `volume`, leaving it
-/// rewound.
 fn verify(file: &mut File, volume: &str, sha: &str) -> Result<()> {
     let what = format!("archive of volume '{volume}'");
     check_sum(&fd_sha256(file)?, sha, &what)?;
@@ -655,7 +578,6 @@ fn verify(file: &mut File, volume: &str, sha: &str) -> Result<()> {
     Ok(())
 }
 
-/// The archive of `v`, opened read-only from beside the manifest.
 fn open_volume_archive<'a>(
     dir: &Path,
     v: &'a VolumeEntry,
@@ -676,22 +598,16 @@ fn open_volume_archive<'a>(
     Ok((open_archive(&dir.join(name).to_string_lossy(), roots)?, sha))
 }
 
-/// Check the archive of `v` in place.
 fn check_archive(dir: &Path, v: &VolumeEntry, roots: &[String]) -> Result<()> {
     let (mut src, sha) = open_volume_archive(dir, v, roots)?;
     verify(&mut src, &v.name, sha)
 }
 
-/// The archive of `v` copied to a private unlinked temp file and checked
-/// there: the returned descriptor holds exactly the bytes that passed,
-/// whatever happens to the original, and the backup dir may be read-only.
-/// The copy needs scratch space in the temp dir equal to the archive size.
 fn verified_archive(dir: &Path, v: &VolumeEntry, roots: &[String]) -> Result<File> {
     let (src, sha) = open_volume_archive(dir, v, roots)?;
     verified_copy(src, &v.name, sha)
 }
 
-/// `src` copied to a private unlinked temp file, checked there against `sha`.
 pub(crate) fn verified_copy(mut src: File, volume: &str, sha: &str) -> Result<File> {
     let mut copy = tempfile::tempfile().context("failed to create a temp file")?;
     let needed = src.metadata()?.len();
@@ -706,18 +622,15 @@ pub(crate) fn verified_copy(mut src: File, volume: &str, sha: &str) -> Result<Fi
     Ok(copy)
 }
 
-/// Bytes available to an unprivileged writer on the filesystem holding `f`.
 fn free_space(f: &File) -> Result<u64> {
     use std::os::fd::AsRawFd;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: valid open fd and a properly sized out-param.
     if unsafe { libc::fstatvfs(f.as_raw_fd(), &mut st) } != 0 {
         return Err(std::io::Error::last_os_error()).context("failed to stat the temp filesystem");
     }
     Ok((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
 }
 
-/// Headroom so the copy never fills the scratch filesystem completely.
 const SCRATCH_MARGIN: u64 = 64 * 1024 * 1024;
 
 fn enough_scratch(available: u64, needed: u64) -> Result<()> {
@@ -728,7 +641,6 @@ fn enough_scratch(available: u64, needed: u64) -> Result<()> {
     Ok(())
 }
 
-/// A file read in chunks as a request body.
 struct FileBody(File);
 
 impl futures_core::Stream for FileBody {
@@ -754,28 +666,24 @@ impl futures_core::Stream for FileBody {
 pub enum ImportAction {
     Create,
     CreateAndRestore,
-    /// Exists: restored only if it turns out empty.
     RestoreIfEmpty,
-    /// Exists: removed, recreated empty with its own driver, options and
-    /// labels, then restored (`force`).
     Overwrite,
-    /// Exists and holds no copied data: left as is.
     Keep,
 }
 
-#[orca_struct(rename_all = "camelCase", eq)]
+#[orca::object(rename_all = "camelCase", eq)]
 pub struct PlannedVolume {
     pub name: String,
     pub action: ImportAction,
 }
 
-#[orca_struct(rename_all = "camelCase", eq)]
+#[orca::object(rename_all = "camelCase", eq)]
 pub struct ImportFinding {
     pub name: String,
     pub message: String,
 }
 
-#[orca_struct(rename_all = "camelCase", eq, default)]
+#[orca::object(rename_all = "camelCase", eq, default)]
 pub struct StackVolumesImportOutput {
     pub executed: bool,
     pub stack: String,
@@ -783,35 +691,28 @@ pub struct StackVolumesImportOutput {
     pub restored: Vec<String>,
     pub skipped: Vec<Skipped>,
     pub findings: Vec<ImportFinding>,
-    #[orca(description = "Dry run only.")]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+
+    #[orca(default)]
     pub plan: Vec<PlannedVolume>,
-    #[orca(
-        description = "Dry run only, when a volume would be restored: whether the helper image is already on this host (execute pulls it otherwise)."
-    )]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+
+    #[orca(default)]
     pub helper_image_present: Option<bool>,
 }
 
-#[orca_struct(args)]
+#[orca::object(args)]
 pub struct DockerStackVolumesImportArgs {
-    #[orca(
-        description = "Absolute path of the `manifest.json` from `docker.stack_volumes_export`, inside the daemon's backup roots, its archives beside it."
-    )]
     #[arg(long)]
     pub manifest: String,
-    #[orca(description = "The export's `manifestSha256`.")]
+
     #[arg(long)]
     pub manifest_sha256: String,
-    #[orca(
-        description = "Replace an existing volume that already holds data: it is removed and recreated empty before the restore."
-    )]
+
     #[arg(long)]
-    #[serde(default)]
+    #[orca(default)]
     pub force: bool,
-    #[orca(description = "Return the plan and change nothing. Omitted, applies.")]
+
     #[arg(long)]
-    #[serde(default, rename = "dryRun", alias = "dry_run")]
+    #[orca(default, rename = "dryRun", alias = "dry_run")]
     pub dry_run: bool,
 }
 
@@ -835,7 +736,6 @@ pub(crate) async fn existing(docker: &Docker, name: &str) -> Result<Option<Volum
     }
 }
 
-/// Why keeping `have` as `v` would not match the source, if it would not.
 fn keep_mismatch(v: &VolumeEntry, have: &Volume) -> Option<String> {
     let options: BTreeMap<String, String> = have.options.clone().into_iter().collect();
     (have.driver != v.driver || options != v.options).then(|| {
@@ -868,9 +768,6 @@ fn container_name(c: &ContainerSummary) -> String {
         .unwrap_or_default()
 }
 
-/// Refuse a restore into `volume` while a container runs on it, and an
-/// overwrite while any container references it: the volume is removed to
-/// empty it, which the engine refuses for a volume in use.
 async fn refuse_in_use(docker: &Docker, volume: &str, act: ImportAction) -> Result<()> {
     let users = containers_using(docker, volume).await?;
     refuse_live(volume, &users, None)?;
@@ -884,8 +781,6 @@ async fn refuse_in_use(docker: &Docker, volume: &str, act: ImportAction) -> Resu
     Ok(())
 }
 
-/// Anything but created/exited/dead may write to the volume (running, paused,
-/// restarting, removing); an unknown state counts as live.
 fn is_live(c: &ContainerSummary) -> bool {
     !matches!(
         c.state.as_ref().map(|s| s.to_string()).as_deref(),
@@ -928,8 +823,6 @@ async fn create(
         .map_err(|e| anyhow!("create volume {name}: {e}"))
 }
 
-/// Refuse a volume whose data may live outside the engine: another driver, or
-/// `local` with any option (an NFS or bind-backed mount).
 pub(crate) fn refuse_external_volume(
     name: &str,
     driver: &str,
@@ -946,8 +839,6 @@ pub(crate) fn refuse_external_volume(
     Ok(())
 }
 
-/// Refuse restoring into an existing volume whose data lives outside the
-/// engine.
 async fn refuse_existing_external(docker: &Docker, name: &str, act: ImportAction) -> Result<()> {
     if act != ImportAction::RestoreIfEmpty {
         return Ok(());
@@ -958,8 +849,6 @@ async fn refuse_existing_external(docker: &Docker, name: &str, act: ImportAction
     }
 }
 
-/// Refuse anything but a plain local volume: a driver or options may put
-/// its data somewhere removing or recreating the volume does not reach.
 fn plain_local(name: &str, driver: &str, options: usize) -> Result<()> {
     if driver != "local" || options != 0 {
         bail!("volume '{name}' has driver '{driver}' with options; it cannot be emptied here");
@@ -967,8 +856,6 @@ fn plain_local(name: &str, driver: &str, options: usize) -> Result<()> {
     Ok(())
 }
 
-/// Empty `have` by removing it and creating it again as it was. Only a plain
-/// local volume: removing one with driver options leaves its data in place.
 async fn recreate(docker: &Docker, have: &Volume) -> Result<()> {
     plain_local(&have.name, &have.driver, have.options.len())?;
     docker
@@ -1015,15 +902,12 @@ async fn apply_one(
         refuse_existing_external(docker, &v.name, act).await?;
         refuse_in_use(docker, &v.name, act).await?;
     }
-    // Checked again: the file may have changed since the pre-check.
     let archive = verified_archive(dir, v, roots)?;
     restore_into(docker, &v.name, act, archive).await?;
     out.restored.push(v.name.clone());
     Ok(())
 }
 
-/// Write the verified `archive` into volume `name`, emptying it first for
-/// an overwrite.
 async fn restore_into(docker: &Docker, name: &str, act: ImportAction, archive: File) -> Result<()> {
     if act == ImportAction::Overwrite {
         let have = existing(docker, name)
@@ -1036,7 +920,6 @@ async fn restore_into(docker: &Docker, name: &str, act: ImportAction, archive: F
         if act == ImportAction::RestoreIfEmpty && !is_empty(docker, &id).await? {
             bail!("volume '{name}' already holds data; pass force to replace it");
         }
-        // The stack may have been started since the first check.
         refuse_live(name, &containers_using(docker, name).await?, Some(&id))?;
         let opts = UploadToContainerOptionsBuilder::new().path("/").build();
         docker
@@ -1049,8 +932,6 @@ async fn restore_into(docker: &Docker, name: &str, act: ImportAction, archive: F
     restored.and(removed)
 }
 
-/// Whether existing volume `name` belongs to compose `project`: one of its
-/// stack volumes (`members`), or labeled with the project.
 fn belongs<'a>(
     name: &str,
     mut labels: impl Iterator<Item = (&'a String, &'a String)>,
@@ -1068,7 +949,6 @@ fn in_project(c: &ContainerSummary, project: &str) -> bool {
         .is_some_and(|p| p == project)
 }
 
-/// Refuse while a container outside compose `project` references `volume`.
 async fn refuse_foreign_users(docker: &Docker, volume: &str, project: &str) -> Result<()> {
     let foreign: Vec<String> = containers_using(docker, volume)
         .await?
@@ -1085,8 +965,6 @@ async fn refuse_foreign_users(docker: &Docker, volume: &str, project: &str) -> R
     Ok(())
 }
 
-/// Stop, then remove, every container of compose `project`, keeping its
-/// volumes. Returns whether any was live.
 pub(crate) async fn remove_project_containers(docker: &Docker, project: &str) -> Result<bool> {
     let containers = crate::ownership::project_containers(docker, project).await?;
     let live = containers.iter().any(is_live);
@@ -1121,13 +999,11 @@ pub(crate) async fn remove_project_containers(docker: &Docker, project: &str) ->
     Ok(live)
 }
 
-/// Whether any container of compose `project` is live.
 pub(crate) async fn project_live(docker: &Docker, project: &str) -> Result<bool> {
     let containers = crate::ownership::project_containers(docker, project).await?;
     Ok(containers.iter().any(is_live))
 }
 
-/// Stop every live container of compose `project`.
 pub(crate) async fn stop_project(docker: &Docker, project: &str) -> Result<()> {
     for c in crate::ownership::project_containers(docker, project).await? {
         let Some(id) = c.id.as_deref() else { continue };
@@ -1156,7 +1032,6 @@ fn open_artifact(dir: &Path, a: &VolumeArtifact) -> Result<File> {
         .map_err(|e| anyhow!("open {}: {e}", path.display()))
 }
 
-/// A target volume's data as it was before the restore.
 struct Snapshot {
     path: PathBuf,
     sha: String,
@@ -1168,19 +1043,10 @@ struct Target<'a> {
     archive: File,
 }
 
-/// A stack volume restore checked against the engine and the backup, with
-/// every artifact already copied and sum-verified, but nothing changed.
 pub(crate) struct Preflight<'a> {
     targets: Vec<Target<'a>>,
 }
 
-/// Check, without changing anything, that the export artifacts `artifacts`
-/// of a stack backup staged in `dir` can be restored into compose
-/// `project`: an existing target must belong to it (see [`belongs`]) and
-/// have no users outside it; a missing one must be one of its stack volumes
-/// (`members`) and plain local, as it is created from the backup's record.
-/// Every artifact is copied to a private temp file and checked against its
-/// recorded sum.
 pub(crate) async fn preflight<'a>(
     docker: &Docker,
     project: &str,
@@ -1213,7 +1079,6 @@ pub(crate) async fn preflight<'a>(
     Ok(Preflight { targets })
 }
 
-/// Volumes a stack restore wrote, with the snapshots that can put them back.
 pub(crate) struct Written {
     pub(crate) names: Vec<String>,
     snapshots: HashMap<String, Snapshot>,
@@ -1221,8 +1086,6 @@ pub(crate) struct Written {
 }
 
 impl Written {
-    /// Put every written volume back as it was before the restore; returns
-    /// `cause` with what changed and how that went.
     pub(crate) async fn roll_back(
         &self,
         docker: &Docker,
@@ -1232,18 +1095,10 @@ impl Written {
     }
 }
 
-/// Snapshot room for a volume whose backup is `size` bytes: the live data
-/// may have grown past the backup, so twice that plus [`SCRATCH_MARGIN`].
 fn snapshot_room(size: u64) -> u64 {
     size.saturating_mul(2).saturating_add(SCRATCH_MARGIN)
 }
 
-/// Write a [`preflight`]ed restore into its volumes, all or nothing. Users
-/// outside `project` are checked again, as the stack is down by now. Each
-/// existing target is first exported to a private temp dir; on any failure
-/// the changed volumes are put back from those (created ones removed) and
-/// the error says what changed and whether that worked. The snapshots stay
-/// in the result so a later step can still roll back.
 pub(crate) async fn restore_stack_volumes(
     docker: &Docker,
     project: &str,
@@ -1304,9 +1159,6 @@ pub(crate) async fn restore_stack_volumes(
     })
 }
 
-/// Put every volume in `changed` back as it was, from its snapshot, or
-/// remove it when the restore created it. Returns `cause` with what changed
-/// and how the rollback went.
 async fn rollback(
     docker: &Docker,
     changed: &[String],
@@ -1372,7 +1224,6 @@ pub async fn import(
         ..Default::default()
     };
     let mut todo = Vec::new();
-    // Every archive passes before any volume is created.
     for v in &manifest.volumes {
         if !is_skipped(v.kind) {
             refuse_external_volume(&v.name, &v.driver, &v.options)?;
@@ -1438,29 +1289,6 @@ pub async fn import(
     Ok(out)
 }
 
-#[orca_tool(
-    id = "01a263f2-a82e-7efd-9740-4ee61743b15e",
-    description = "**Import a moved stack's named volumes** (target host) from a `docker.stack_volumes_export`: checks the manifest's sha256 and every archive's sum and entries before anything is created, then creates each volume with the source's labels and driver options and restores its data through the Engine API. A volume a running container mounts is refused; an existing volume that holds data is refused unless `force`, which removes and recreates it empty first. Skipped volumes are listed with the reason. Keep the stack down for the whole import: a container that starts on a volume between the last check and its upload is not seen.",
-    domain = "docker",
-    verb = "stack_volumes_import",
-    role = "admin",
-    dry_run_aware = true
-)]
-async fn docker_stack_volumes_import(
-    args: DockerStackVolumesImportArgs,
-    ctx: &ToolCtx,
-) -> Result<StackVolumesImportOutput> {
-    let args = DockerStackVolumesImportArgs {
-        dry_run: args.dry_run || ctx.dry_run(),
-        ..args
-    };
-    crate::execute::require_admin(IMPORT_TOOL, ctx)?;
-    let docker = &crate::registration::adapter()
-        .client()
-        .map_err(|e| anyhow!("{e}"))?;
-    import(docker, &args, &engine_state::backup_roots()).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1499,7 +1327,6 @@ mod tests {
         plugin_toolkit::serde_json::to_string(&volume(name, key, "local", &[])).unwrap()
     }
 
-    /// A volume archive as the Engine API returns it: rooted at `v/`.
     fn volume_tar(files: &[(&str, &str)]) -> String {
         let mut b = tar::Builder::new(Vec::new());
         let mut dir = tar::Header::new_gnu();
@@ -1757,7 +1584,6 @@ mod tests {
         );
     }
 
-    /// A bundle as export writes it: one data volume, one skipped cache.
     fn bundle(dir: &Path, files: &[(&str, &str)]) -> (String, String) {
         let tar = volume_tar(files);
         let mut gz = GzEncoder::new(Vec::new(), Compression::default());
@@ -1820,8 +1646,6 @@ mod tests {
         target_engine_with(existing, "[]", 200)
     }
 
-    /// `users` answers the volume-filtered container list; `put` is the
-    /// upload's status.
     fn target_engine_with(existing: Option<&[(&str, &str)]>, users: &str, put: u16) -> FakeEngine {
         let mut routes = vec![Route::new("GET", "/containers/json", 200, users)];
         match existing {
@@ -2046,23 +1870,6 @@ mod tests {
     }
 
     #[test]
-    fn both_halves_refuse_a_non_admin_caller() {
-        for ctx in crate::test_support::non_admins() {
-            let err = block(docker_stack_volumes_export(
-                export_args(Path::new("/mnt/backups"), false),
-                &ctx,
-            ))
-            .unwrap_err();
-            crate::test_support::assert_admin_refusal(&err.to_string());
-            let err = block(docker_stack_volumes_import(
-                import_args("/mnt/backups/m.json", "x", false, false),
-                &ctx,
-            ))
-            .unwrap_err();
-            crate::test_support::assert_admin_refusal(&err.to_string());
-        }
-    }
-    #[test]
     fn export_refuses_running_data_volumes_unless_allowed() {
         let root = tempfile::tempdir().unwrap();
         let e = export_engine_with(true);
@@ -2201,8 +2008,6 @@ mod tests {
     fn upload_rechecks_users_after_the_helper_is_created() {
         let root = tempfile::tempdir().unwrap();
         let (manifest, sha) = bundle(root.path(), &[("db", "rows")]);
-        // A new volume has no users to check up front, so only the re-check
-        // before the upload can see this container.
         let users = r#"[{"Id":"c1","Names":["/s-app-1"],"State":"running"}]"#;
         let e = target_engine_with(None, users, 200);
         let out = block(import(
@@ -2406,7 +2211,6 @@ mod tests {
         );
     }
 
-    /// An export artifact of `name` staged in `dir`, its sum `sha` when given.
     fn artifact(dir: &Path, name: &str, driver: &str, sha: Option<&str>) -> VolumeArtifact {
         let mut gz = GzEncoder::new(Vec::new(), Compression::default());
         gz.write_all(volume_tar(&[("db", "new")]).as_bytes())
@@ -2526,7 +2330,6 @@ mod tests {
         let member = restore(&e, "other", &["s_data"], dir.path(), &[&foreign]);
         assert!(member.is_ok(), "{member:?}");
 
-        // A label alone never lets a restore create a volume.
         let e = stack_engine("[]", &[]);
         let labeled = artifact(dir.path(), "s_new", "local", None);
         let err = restore(&e, "s", &[], dir.path(), &[&labeled]).unwrap_err();
@@ -2582,7 +2385,6 @@ mod tests {
     #[test]
     fn a_failed_stack_volume_restore_rolls_back_the_volumes_it_changed() {
         let dir = tempfile::tempdir().unwrap();
-        // s_two cannot be removed, so its overwrite and its rollback fail.
         let e = stack_engine("[]", &["s_data", "s_two"]);
         let data = artifact(dir.path(), "s_data", "local", None);
         let new = artifact(dir.path(), "s_new", "local", None);
@@ -2593,7 +2395,6 @@ mod tests {
             msg.contains("volumes changed: s_data, s_new, s_two; rollback FAILED for s_two"),
             "{msg}"
         );
-        // The current data is saved before anything is written.
         let first_put = e
             .requests()
             .iter()

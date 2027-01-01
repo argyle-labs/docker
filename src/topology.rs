@@ -1,9 +1,3 @@
-//! Docker → TopologyClaim collector.
-//!
-//! Runs on the local host (the docker socket is the API endpoint). Emits
-//! one claim per container with MACs from `NetworkSettings.Networks[*]`.
-//! Consumed by `system::topology` and surfaced on `SystemInfoReport.claims`.
-
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
@@ -27,8 +21,6 @@ struct InspectEntry {
 struct NetworkSettings {
     #[serde(rename = "Networks", default)]
     networks: BTreeMap<String, NetworkEntry>,
-    /// Published-port map: `"8989/tcp" -> [{HostIp, HostPort}]` (or `null` when
-    /// the port is exposed but not published to the host).
     #[serde(rename = "Ports", default)]
     ports: BTreeMap<String, Option<Vec<PortBinding>>>,
 }
@@ -62,8 +54,6 @@ struct ConfigEntry {
     labels: BTreeMap<String, String>,
 }
 
-/// One row of `docker network ls --format '{{json .}}'` — the network's name
-/// and driver, used to classify container IPs as LAN-reachable or internal.
 #[derive(Debug, Default, Deserialize)]
 #[serde(crate = "plugin_toolkit::serde")]
 struct NetworkMeta {
@@ -73,26 +63,14 @@ struct NetworkMeta {
     driver: String,
 }
 
-/// Well-known label a container can set to declare its service role as a cheap
-/// hint (the authoritative role still comes from a runtime registration).
 const ROLE_LABEL: &str = crate::labels::ROLE;
 
-/// Compose project name label docker sets on every container it starts from a
-/// compose file. Fallback signal for `service_identity` when the working-dir
-/// label is absent.
 const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
 
-/// Compose project working-directory label — the strongest `service_identity`
-/// signal (`/opt/stacks/<project>`); byte-for-byte the same path dockge manages.
 use crate::stacks_root_drift::WORKING_DIR_LABEL as COMPOSE_WORKING_DIR_LABEL;
 
-/// Enumerate local containers via the `docker` CLI and build claims.
 pub async fn collect_claims() -> anyhow::Result<Vec<TopologyClaim>> {
-    // `all = true` so stopped containers still surface as claims (rendered
-    // with a "stopped" run-state) instead of vanishing from the topology.
     let summaries = crate::containers::list(true).await?;
-    // Network name -> driver, fetched once. Lets `extract_addresses` tell an L2
-    // network (macvlan/ipvlan, real LAN IPs) from a bridge network (internal).
     let drivers = network_drivers().await;
     let mut inspected = Vec::with_capacity(summaries.len());
     for s in summaries {
@@ -140,7 +118,6 @@ fn claims_from(
             macs,
             provider: "docker".to_string(),
             provider_instance: "local".to_string(),
-            // Single-host provider: the reporting peer is the host.
             runs_on: None,
             endpoints,
             routes: routes.into(),
@@ -148,23 +125,14 @@ fn claims_from(
             labels,
             service_role,
             service_identity,
-            // Core mints the stack uuidv7 at ingest, keyed by `service_identity`.
             stack_uuid: None,
             state,
-            // Left empty: the inventory layer mints the stable uuidv7 identity
-            // (docker's hex id is a descriptive field, not an identity).
             uuid: String::new(),
         });
     }
     Ok(claims)
 }
 
-/// Derive the host-scoped compose `service_identity` correlation key from a
-/// container's compose labels. Docker learns the stack from
-/// `com.docker.compose.project.working_dir` (preferred) / `com.docker.compose.project`;
-/// both are routed through the core normalizer so docker and dockge — observing
-/// the same stack from different angles — emit byte-identical keys and dedup
-/// onto one stack node. Returns `None` for containers not started from compose.
 fn compose_service_identity(labels: &BTreeMap<String, String>) -> Option<String> {
     let working_dir = labels
         .get(COMPOSE_WORKING_DIR_LABEL)
@@ -178,9 +146,6 @@ fn compose_service_identity(labels: &BTreeMap<String, String>) -> Option<String>
     TopologyClaim::normalize_service_identity(host, working_dir.as_deref(), project)
 }
 
-/// Map a docker `State` string onto orca's normalized run-state vocabulary.
-/// `docker ps` reports `created`/`restarting`/`running`/`removing`/`paused`/
-/// `exited`/`dead`; an empty/unknown value yields `None` (Unknown, not down).
 fn normalize_state(state: &str) -> Option<String> {
     match state.trim().to_lowercase().as_str() {
         "running" | "restarting" => Some("running".to_string()),
@@ -203,9 +168,6 @@ fn extract_macs(entries: &[InspectEntry]) -> Vec<String> {
         .collect()
 }
 
-/// Build [`ClaimEndpoint`]s from an inspect entry's `NetworkSettings.Ports`.
-/// Each key is `"PORT/PROTO"`; the value lists host bindings (or `null` when
-/// exposed but unpublished — still surfaced, with no `published_port`).
 fn extract_endpoints(entry: &InspectEntry) -> Vec<ClaimEndpoint> {
     let mut out = Vec::new();
     for (spec, bindings) in &entry.network_settings.ports {
@@ -236,30 +198,13 @@ fn extract_endpoints(entry: &InspectEntry) -> Vec<ClaimEndpoint> {
     out
 }
 
-/// True for L2 network drivers (`macvlan`/`ipvlan`) where a container gets a
-/// REAL address on the host's LAN subnet. Bridge networks (default or user-
-/// defined) are NOT L2 — their container IPs are docker-internal.
 fn is_l2_driver(driver: &str) -> bool {
     matches!(driver, "macvlan" | "ipvlan")
 }
 
-/// Collect a container's LAN-REACHABLE IPs from `NetworkSettings`.
-///
-/// A container IP is only reachable from the rest of the network when it sits
-/// on an L2 network (macvlan/ipvlan) — it gets a real address on the host's
-/// subnet. On BRIDGE networks (default `bridge` or user-defined) the IP is a
-/// docker-internal bridge address (e.g. `172.18.0.x`) that is NOT reachable
-/// off-host; there, reachability is the HOST's IP + PUBLISHED PORT (surfaced
-/// separately as endpoints). So we deliberately DO NOT advertise internal
-/// bridge IPs — they misrepresent the container as reachable at an address the
-/// operator's LAN can't route (the legacy top-level `IPAddress` is the default
-/// bridge and is likewise skipped). Host-network containers expose no IP here.
-/// Values are deduped and tagged `lan_v4`/`lan_v6` with `source: "docker"`.
 fn extract_addresses(entry: &InspectEntry, drivers: &BTreeMap<String, String>) -> Vec<Route> {
     let mut out: Vec<Route> = Vec::new();
     for (net_name, n) in &entry.network_settings.networks {
-        // Unknown driver (network ls unavailable / renamed) → treat as NOT L2,
-        // i.e. don't advertise an unverified internal-looking address.
         let driver = drivers.get(net_name).map(String::as_str).unwrap_or("");
         if !is_l2_driver(driver) {
             continue;
@@ -278,9 +223,6 @@ fn extract_addresses(entry: &InspectEntry, drivers: &BTreeMap<String, String>) -
     out
 }
 
-/// Map docker network NAME → driver via `docker network ls`. Empty on failure
-/// (the collector then advertises no container IPs, which is the safe default —
-/// reachability still comes through published-port endpoints).
 async fn network_drivers() -> BTreeMap<String, String> {
     let Ok(out) = crate::run(&["network", "ls", "--format", "{{json .}}"]).await else {
         return BTreeMap::new();
@@ -292,8 +234,6 @@ async fn network_drivers() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Classify one IP literal into its address kind, or `None` for empty /
-/// loopback / link-local / unspecified / unparseable.
 fn classify_ip(raw: &str) -> Option<(&'static str, String)> {
     let bare = raw.trim();
     if bare.is_empty() {
@@ -391,7 +331,6 @@ mod tests {
         );
         labels.insert(COMPOSE_PROJECT_LABEL.to_string(), "jellyfin".to_string());
         let got = compose_service_identity(&labels).expect("compose labels yield identity");
-        // Host-scoped via the same core normalizer; working-dir wins over name.
         let host = plugin_toolkit::containers::local_hostname();
         let expected = TopologyClaim::normalize_service_identity(
             host,
@@ -432,11 +371,9 @@ mod tests {
 
     #[test]
     fn compose_service_identity_none_without_compose_labels() {
-        // A container not started from compose carries no compose labels.
         let mut labels = BTreeMap::new();
         labels.insert("orca.role".to_string(), "sonarr".to_string());
         assert_eq!(compose_service_identity(&labels), None);
-        // Empty label values are treated as absent.
         let mut empties = BTreeMap::new();
         empties.insert(COMPOSE_PROJECT_LABEL.to_string(), String::new());
         empties.insert(COMPOSE_WORKING_DIR_LABEL.to_string(), String::new());
@@ -505,8 +442,6 @@ mod tests {
 
     #[test]
     fn extract_addresses_drops_bridge_internal_ip() {
-        // A bridge container's 172.x IP is docker-internal, NOT LAN-reachable —
-        // it must NOT be advertised (reachability = host + published port).
         let entries = parse(
             r#"[{"NetworkSettings":{"Networks":{
                 "bridge":{"IPAddress":"172.18.0.5","GlobalIPv6Address":""}
@@ -518,8 +453,6 @@ mod tests {
 
     #[test]
     fn extract_addresses_keeps_macvlan_lan_ip() {
-        // A macvlan container gets a real address on the host's LAN subnet —
-        // that IS reachable and must be surfaced.
         let entries = parse(
             r#"[{"NetworkSettings":{"Networks":{
                 "lan":{"IPAddress":"10.0.0.42","GlobalIPv6Address":""}
@@ -534,7 +467,6 @@ mod tests {
 
     #[test]
     fn extract_addresses_unknown_driver_is_dropped() {
-        // Driver not resolvable → treat as non-L2, don't advertise the address.
         let entries =
             parse(r#"[{"NetworkSettings":{"Networks":{"custom":{"IPAddress":"172.20.0.2"}}}}]"#);
         assert!(extract_addresses(&entries[0], &BTreeMap::new()).is_empty());
@@ -542,7 +474,6 @@ mod tests {
 
     #[test]
     fn extract_addresses_host_network_yields_none() {
-        // Host-network containers report no per-network IP.
         let entries = parse(r#"[{"NetworkSettings":{"Networks":{"host":{}}}}]"#);
         assert!(extract_addresses(&entries[0], &drivers(&[("host", "host")])).is_empty());
     }
